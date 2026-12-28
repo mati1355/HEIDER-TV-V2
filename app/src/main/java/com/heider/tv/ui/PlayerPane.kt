@@ -4,14 +4,19 @@ import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -26,6 +31,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +56,16 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.heider.tv.R
 
+private enum class QualityPreset(
+    val label: String,
+    val maxWidth: Int?,
+    val maxHeight: Int?
+) {
+    SD_480("480p", 854, 480),
+    HD_720("720p", 1280, 720),
+    AUTO("Auto", null, null)
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun PlayerPane(
@@ -64,6 +81,7 @@ fun PlayerPane(
     var playbackError by remember { mutableStateOf<String?>(null) }
     var playbackErrorDetail by remember { mutableStateOf<String?>(null) }
     var retryCount by remember { mutableIntStateOf(0) }
+    var selectedQuality by remember { mutableStateOf(QualityPreset.SD_480) }
 
     val exoPlayer = remember(context) {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
@@ -91,6 +109,18 @@ fun PlayerPane(
             .apply {
                 playWhenReady = true
             }
+    }
+
+    LaunchedEffect(exoPlayer, selectedQuality) {
+        val maxW = selectedQuality.maxWidth
+        val maxH = selectedQuality.maxHeight
+        val baseParams = exoPlayer.trackSelectionParameters.buildUpon()
+        val updatedParams = if (maxW != null && maxH != null) {
+            baseParams.setMaxVideoSize(maxW, maxH).build()
+        } else {
+            baseParams.clearVideoSizeConstraints().build()
+        }
+        exoPlayer.trackSelectionParameters = updatedParams
     }
 
     DisposableEffect(exoPlayer) {
@@ -211,6 +241,28 @@ fun PlayerPane(
                 }
             )
 
+            if (playbackError == null) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xBF060E1A))
+                        .border(1.dp, Color(0xFF203A59), RoundedCornerShape(8.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    QualityPreset.values().forEach { preset ->
+                        QualityChip(
+                            label = preset.label,
+                            isSelected = selectedQuality == preset,
+                            onClick = { selectedQuality = preset }
+                        )
+                    }
+                }
+            }
+
             if (isBuffering && playbackError == null) {
                 CircularProgressIndicator(
                     color = Color(0xFF38BDF8),
@@ -260,6 +312,37 @@ fun PlayerPane(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QualityChip(
+    label: String,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = if (isSelected) Color(0xFF38BDF8) else Color.Transparent
+    val textColor = if (isSelected) Color(0xFF060E1A) else Color(0xFFF8FAFC)
+    val borderColor = if (isFocused) Color(0xFF38BDF8) else Color.Transparent
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bgColor)
+            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .focusable()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 10.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
 
