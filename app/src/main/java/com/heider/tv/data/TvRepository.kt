@@ -2,6 +2,7 @@ package com.heider.tv.data
 
 import com.heider.tv.data.local.ChannelDao
 import com.heider.tv.data.local.ChannelEntity
+import com.heider.tv.data.local.CustomVodRecord
 import com.heider.tv.data.local.SessionPreferences
 import com.heider.tv.data.network.M3uParser
 import kotlinx.coroutines.CancellationException
@@ -17,6 +18,70 @@ data class PlaylistLoadResult(
     val failedUrls: List<String> = emptyList()
 )
 
+data class BuiltinServerList(
+    val slot: Int,
+    val shortName: String,
+    val title: String,
+    val description: String,
+    val urls: List<String>
+)
+
+object BuiltinServers {
+    val LIST_1 = BuiltinServerList(
+        slot = 1,
+        shortName = "Lista 1",
+        title = "Lista 1 • Colombia y Español",
+        description = "Canales nacionales de Colombia y TV general en español",
+        urls = listOf(
+            "https://iptv-org.github.io/iptv/countries/co.m3u",
+            "https://www.m3u.cl/lista/CO.m3u",
+            "https://iptv-org.github.io/iptv/languages/spa.m3u"
+        )
+    )
+
+    val LIST_2 = BuiltinServerList(
+        slot = 2,
+        shortName = "Lista 2",
+        title = "Lista 2 • Cine, Novelas y TDT",
+        description = "Pluto TV en español (cine, novelas, series, kids) y TV abierta",
+        urls = listOf(
+            "https://raw.githubusercontent.com/BuddyChewChew/pluto/refs/heads/main/pluto_mx.m3u",
+            "https://www.tdtchannels.com/lists/tv.m3u8"
+        )
+    )
+
+    val LIST_3 = BuiltinServerList(
+        slot = 3,
+        shortName = "Lista 3",
+        title = "Lista 3 • Cristiano y Deportes",
+        description = "Canales cristianos en español y deportes",
+        urls = listOf(
+            "https://www.m3u.cl/lista/religiosos.m3u",
+            "https://iptv-org.github.io/iptv/categories/sports.m3u"
+        )
+    )
+
+    val ALL_COMBINED = BuiltinServerList(
+        slot = 0,
+        shortName = "Todas (1-3)",
+        title = "Todas las listas incorporadas",
+        description = "Mezcla Lista 1 + Lista 2 + Lista 3 en español",
+        urls = (LIST_1.urls + LIST_2.urls + LIST_3.urls).distinct()
+    )
+
+    val OPTIONS: List<BuiltinServerList> = listOf(LIST_1, LIST_2, LIST_3, ALL_COMBINED)
+
+    val LOCKED_URLS: Set<String> = ALL_COMBINED.urls.map { it.lowercase() }.toSet()
+
+    fun bySlot(slot: Int): BuiltinServerList {
+        return OPTIONS.firstOrNull { it.slot == slot } ?: ALL_COMBINED
+    }
+
+    fun isLockedUrl(url: String): Boolean {
+        return LOCKED_URLS.contains(url.trim().lowercase())
+    }
+}
+
 class TvRepository(
     private val channelDao: ChannelDao,
     private val sessionPreferences: SessionPreferences
@@ -31,6 +96,10 @@ class TvRepository(
     val username: Flow<String> = sessionPreferences.username
     val playlistUrl: Flow<String> = sessionPreferences.playlistUrl
     val playlistUrls: Flow<List<String>> = sessionPreferences.playlistUrls
+    val activeServerSlot: Flow<Int> = sessionPreferences.activeServerSlot
+    val lastWatchedKey: Flow<String> = sessionPreferences.lastWatchedKey
+    val playbackPositions: Flow> = sessionPreferences.playbackPositions
+    val customVodItems: Flow<List<CustomVodRecord>> = sessionPreferences.customVodItems
 
     fun channelsByCategory(category: String): Flow<List<ChannelEntity>> =
         channelDao.observeChannelsByCategory(category)
@@ -43,71 +112,110 @@ class TvRepository(
         sessionPreferences.setFixedLoggedIn(loggedIn = false)
     }
 
-    suspend fun ensureDefaultPlaylistsLoaded(defaultUrls: List<String>): Result<PlaylistLoadResult>? =
-        withContext(Dispatchers.IO) {
-            try {
-                val existingUrls = sessionPreferences.playlistUrls.first()
-                val existingChannels = channelDao.getAllChannels()
-                if (existingUrls.isNotEmpty() || existingChannels.isNotEmpty()) {
-                    return@withContext null
-                }
+    suspend fun saveLastWatchedKey(key: String) {
+        sessionPreferences.saveLastWatchedKey(key)
+    }
 
-                val cleanDefaults = defaultUrls
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .distinct()
-                if (cleanDefaults.isEmpty()) return@withContext null
+    suspend fun savePlaybackPosition(mediaUrl: String, positionMs: Long) {
+        sessionPreferences.savePlaybackPosition(mediaUrl, positionMs)
+    }
 
-                val combined = LinkedHashMap<Pair<String, String>, ChannelEntity>()
-                val loadedUrls = mutableListOf<String>()
-                val failedUrls = mutableListOf<String>()
+    suspend fun addCustomVodItem(
+        category: String,
+        seriesName: String,
+        title: String,
+        streamUrl: String
+    ) {
+        val id = "vod_${System.currentTimeMillis()}"
+        sessionPreferences.addCustomVodItem(
+            CustomVodRecord(
+                id = id,
+                category = category.trim().uppercase(),
+                seriesName = seriesName.trim(),
+                title = title.trim(),
+                streamUrl = streamUrl.trim()
+            )
+        )
+    }
 
-                for (url in cleanDefaults) {
-                    try {
-                        val parsed = M3uParser.downloadAndParse(url)
-                        if (parsed.isEmpty()) {
-                            failedUrls.add(url)
-                        } else {
-                            loadedUrls.add(url)
-                            for (channel in parsed) {
-                                val key = channel.streamUrl to channel.category
-                                if (!combined.containsKey(key)) {
-                                    combined[key] = channel
-                                }
+    suspend fun removeCustomVodItem(id: String) {
+        sessionPreferences.removeCustomVodItem(id)
+    }
+
+    suspend fun ensureBuiltinLoaded(): Result<PlaylistLoadResult>? = withContext(Dispatchers.IO) {
+        try {
+            val existingChannels = channelDao.getAllChannels()
+            if (existingChannels.isNotEmpty()) {
+                return@withContext null
+            }
+            val currentSlot = sessionPreferences.activeServerSlot.first()
+            switchToServerSlot(currentSlot)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun switchToServerSlot(slot: Int): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
+        try {
+            val server = BuiltinServers.bySlot(slot)
+            val customUrls = sessionPreferences.playlistUrls.first()
+                .filterNot { BuiltinServers.isLockedUrl(it) }
+            val urlsToFetch = (server.urls + customUrls).distinct()
+
+            val existing = channelDao.getAllChannels()
+            val combined = LinkedHashMap<Pair<String, String>, ChannelEntity>()
+            val failedUrls = mutableListOf<String>()
+
+            for (url in urlsToFetch) {
+                try {
+                    val parsed = M3uParser.downloadAndParse(url)
+                    if (parsed.isEmpty()) {
+                        failedUrls.add(url)
+                    } else {
+                        for (channel in parsed) {
+                            val key = channel.streamUrl to channel.category
+                            if (!combined.containsKey(key)) {
+                                combined[key] = channel
                             }
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        failedUrls.add(url)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failedUrls.add(url)
                 }
-
-                if (combined.isEmpty()) {
-                    return@withContext Result.failure(
-                        IOException("No se pudieron cargar las listas gratis. Revisa tu conexión.")
-                    )
-                }
-
-                channelDao.insertAll(combined.values.toList())
-                sessionPreferences.savePlaylistUrls(loadedUrls)
-
-                val total = channelDao.getAllChannels().size
-                Result.success(
-                    PlaylistLoadResult(
-                        loadedCount = combined.size,
-                        totalCount = total,
-                        failedUrls = failedUrls
-                    )
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
             }
-        }
 
-    suspend fun addPlaylist(url: String): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
+            if (combined.isEmpty()) {
+                return@withContext Result.failure(
+                    IOException("No se pudo conectar con ${server.shortName}. Revisa tu señal.")
+                )
+            }
+
+            val merged = mergePreservingState(existing, combined.values.toList())
+            channelDao.deleteAll()
+            channelDao.insertAll(merged)
+            sessionPreferences.setActiveServerSlot(server.slot)
+            sessionPreferences.savePlaylistUrls(urlsToFetch)
+
+            val total = channelDao.getAllChannels().size
+            Result.success(
+                PlaylistLoadResult(
+                    loadedCount = merged.size,
+                    totalCount = total,
+                    failedUrls = failedUrls
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addCustomPlaylist(url: String): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
         try {
             val cleanUrl = url.trim()
             if (cleanUrl.isBlank()) {
@@ -145,80 +253,27 @@ class TvRepository(
         }
     }
 
-    suspend fun refreshAllPlaylists(): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
-        try {
-            val savedUrls = sessionPreferences.playlistUrls.first()
-            if (savedUrls.isEmpty()) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("Primero agrega al menos una lista M3U.")
-                )
-            }
-
-            val existing = channelDao.getAllChannels()
-            val combined = LinkedHashMap<Pair<String, String>, ChannelEntity>()
-            val failedUrls = mutableListOf<String>()
-
-            for (url in savedUrls) {
-                try {
-                    val parsed = M3uParser.downloadAndParse(url)
-                    if (parsed.isEmpty()) {
-                        failedUrls.add(url)
-                    } else {
-                        for (channel in parsed) {
-                            val key = channel.streamUrl to channel.category
-                            if (!combined.containsKey(key)) {
-                                combined[key] = channel
-                            }
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    failedUrls.add(url)
-                }
-            }
-
-            if (combined.isEmpty()) {
-                return@withContext Result.failure(
-                    IOException("No se pudo descargar ninguna de las listas guardadas.")
-                )
-            }
-
-            val merged = mergePreservingState(existing, combined.values.toList())
-            if (failedUrls.isEmpty()) {
-                channelDao.deleteAll()
-            }
-            channelDao.insertAll(merged)
-
-            val total = channelDao.getAllChannels().size
-            Result.success(
-                PlaylistLoadResult(
-                    loadedCount = merged.size,
-                    totalCount = total,
-                    failedUrls = failedUrls
-                )
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    suspend fun refreshActiveList(): Result<PlaylistLoadResult> {
+        val currentSlot = sessionPreferences.activeServerSlot.first()
+        return switchToServerSlot(currentSlot)
     }
 
-    suspend fun removePlaylistUrl(url: String) = withContext(Dispatchers.IO) {
+    suspend fun removeCustomPlaylistUrl(url: String): Boolean = withContext(Dispatchers.IO) {
         val clean = url.trim()
+        if (BuiltinServers.isLockedUrl(clean)) {
+            return@withContext false
+        }
         val updated = sessionPreferences.playlistUrls.first()
             .filterNot { it.equals(clean, ignoreCase = true) }
-        if (updated.isEmpty()) {
-            clearChannels()
-        } else {
-            sessionPreferences.savePlaylistUrls(updated)
-        }
+        sessionPreferences.savePlaylistUrls(updated)
+        true
     }
 
-    suspend fun clearChannels() = withContext(Dispatchers.IO) {
-        channelDao.deleteAll()
-        sessionPreferences.clearPlaylistUrls()
+    suspend fun clearCustomPlaylistsOnly(): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
+        val currentSlot = sessionPreferences.activeServerSlot.first()
+        val server = BuiltinServers.bySlot(currentSlot)
+        sessionPreferences.savePlaylistUrls(server.urls)
+        switchToServerSlot(currentSlot)
     }
 
     suspend fun toggleFavorite(channel: ChannelEntity) {
