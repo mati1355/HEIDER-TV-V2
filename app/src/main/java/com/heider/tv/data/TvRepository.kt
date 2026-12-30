@@ -5,7 +5,17 @@ import com.heider.tv.data.local.ChannelEntity
 import com.heider.tv.data.local.SessionPreferences
 import com.heider.tv.data.network.M3uParser
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+data class PlaylistLoadResult(
+    val loadedCount: Int,
+    val totalCount: Int,
+    val failedUrls: List<String> = emptyList()
+)
 
 class TvRepository(
     private val channelDao: ChannelDao,
@@ -15,52 +25,136 @@ class TvRepository(
     val allChannels: Flow<List<ChannelEntity>> = channelDao.observeAllChannels()
     val categories: Flow<List<String>> = channelDao.observeCategories()
     val favorites: Flow<List<ChannelEntity>> = channelDao.observeFavorites()
-    val recents: Flow<List<ChannelEntity>> = channelDao.observeRecents(limit = 30)
+    val recents: Flow<List<ChannelEntity>> = channelDao.observeRecents()
 
-    val username: Flow<String> = sessionPreferences.usernameFlow
-    val hasUser: Flow<Boolean> = sessionPreferences.hasUserFlow
-    val isLoggedIn: Flow<Boolean> = sessionPreferences.isLoggedInFlow
-    val playlistUrl: Flow<String> = sessionPreferences.playlistUrlFlow
+    val isLoggedIn: Flow<Boolean> = sessionPreferences.isLoggedIn
+    val username: Flow<String> = sessionPreferences.username
+    val playlistUrl: Flow<String> = sessionPreferences.playlistUrl
+    val playlistUrls: Flow<List<String>> = sessionPreferences.playlistUrls
 
-    suspend fun refreshPlaylist(url: String): Result<Int> {
-        val cleanUrl = url.trim()
-        if (cleanUrl.isBlank()) {
-            return Result.failure(IllegalArgumentException("Ingresa una URL de lista M3U válida."))
-        }
+    fun channelsByCategory(category: String): Flow<List<ChannelEntity>> =
+        channelDao.observeChannelsByCategory(category)
 
-        return try {
-            val parsed = M3uParser.downloadAndParse(cleanUrl)
-            if (parsed.isEmpty()) {
-                return Result.failure(
-                    IllegalArgumentException("No se encontraron canales en esa lista.")
+    suspend fun setFixedLoggedIn(username: String) {
+        sessionPreferences.setFixedLoggedIn(loggedIn = true, username = username)
+    }
+
+    suspend fun logoutFixed() {
+        sessionPreferences.setFixedLoggedIn(loggedIn = false)
+    }
+
+    suspend fun addPlaylist(url: String): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUrl = url.trim()
+            if (cleanUrl.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Pega una URL http:// o https:// válida.")
                 )
             }
 
-            val previousState = channelDao.getAllChannels().associateBy {
-                it.streamUrl to it.category
+            val incoming = M3uParser.downloadAndParse(cleanUrl)
+            if (incoming.isEmpty()) {
+                return@withContext Result.failure(
+                    IOException("La lista no contiene canales reproducibles.")
+                )
             }
 
-            val merged = parsed.map { channel ->
-                val saved = previousState[channel.streamUrl to channel.category]
-                if (saved != null) {
-                    channel.copy(
-                        isFavorite = saved.isFavorite,
-                        lastWatched = saved.lastWatched
-                    )
-                } else {
-                    channel
-                }
-            }
+            val existing = channelDao.getAllChannels()
+            val mergedIncoming = mergePreservingState(existing, incoming)
+            channelDao.insertAll(mergedIncoming)
 
-            channelDao.deleteAll()
-            channelDao.insertAll(merged)
-            sessionPreferences.savePlaylistUrl(cleanUrl)
-            Result.success(merged.size)
+            val saved = sessionPreferences.playlistUrls.first()
+            val updatedUrls = (saved + cleanUrl).distinct()
+            sessionPreferences.savePlaylistUrls(updatedUrls)
+
+            val total = channelDao.getAllChannels().size
+            Result.success(
+                PlaylistLoadResult(
+                    loadedCount = mergedIncoming.size,
+                    totalCount = total
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun refreshAllPlaylists(): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
+        try {
+            val savedUrls = sessionPreferences.playlistUrls.first()
+            if (savedUrls.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Primero agrega al menos una lista M3U.")
+                )
+            }
+
+            val existing = channelDao.getAllChannels()
+            val combined = LinkedHashMap<Pair<String, String>, ChannelEntity>()
+            val failedUrls = mutableListOf<String>()
+
+            for (url in savedUrls) {
+                try {
+                    val parsed = M3uParser.downloadAndParse(url)
+                    if (parsed.isEmpty()) {
+                        failedUrls.add(url)
+                    } else {
+                        for (channel in parsed) {
+                            val key = channel.streamUrl to channel.category
+                            if (!combined.containsKey(key)) {
+                                combined[key] = channel
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    failedUrls.add(url)
+                }
+            }
+
+            if (combined.isEmpty()) {
+                return@withContext Result.failure(
+                    IOException("No se pudo descargar ninguna de las listas guardadas.")
+                )
+            }
+
+            val merged = mergePreservingState(existing, combined.values.toList())
+            if (failedUrls.isEmpty()) {
+                channelDao.deleteAll()
+            }
+            channelDao.insertAll(merged)
+
+            val total = channelDao.getAllChannels().size
+            Result.success(
+                PlaylistLoadResult(
+                    loadedCount = merged.size,
+                    totalCount = total,
+                    failedUrls = failedUrls
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removePlaylistUrl(url: String) = withContext(Dispatchers.IO) {
+        val clean = url.trim()
+        val updated = sessionPreferences.playlistUrls.first()
+            .filterNot { it.equals(clean, ignoreCase = true) }
+        if (updated.isEmpty()) {
+            clearChannels()
+        } else {
+            sessionPreferences.savePlaylistUrls(updated)
+        }
+    }
+
+    suspend fun clearChannels() = withContext(Dispatchers.IO) {
+        channelDao.deleteAll()
+        sessionPreferences.clearPlaylistUrls()
     }
 
     suspend fun toggleFavorite(channel: ChannelEntity) {
@@ -79,41 +173,21 @@ class TvRepository(
         )
     }
 
-    suspend fun clearChannels() {
-        channelDao.deleteAll()
-    }
-
-    suspend fun register(username: String, password: String): Result<Unit> {
-        val cleanUser = username.trim()
-        if (cleanUser.length < 3) {
-            return Result.failure(
-                IllegalArgumentException("El usuario debe tener al menos 3 caracteres.")
-            )
+    private fun mergePreservingState(
+        existing: List<ChannelEntity>,
+        incoming: List<ChannelEntity>
+    ): List<ChannelEntity> {
+        val existingByKey = existing.associateBy { it.streamUrl to it.category }
+        return incoming.map { ch ->
+            val prev = existingByKey[ch.streamUrl to ch.category]
+            if (prev != null) {
+                ch.copy(
+                    isFavorite = prev.isFavorite,
+                    lastWatched = prev.lastWatched
+                )
+            } else {
+                ch
+            }
         }
-        if (password.length < 4) {
-            return Result.failure(
-                IllegalArgumentException("La contraseña debe tener al menos 4 caracteres.")
-            )
-        }
-        sessionPreferences.register(cleanUser, password)
-        return Result.success(Unit)
-    }
-
-    suspend fun login(username: String, password: String): Result<Unit> {
-        if (username.isBlank() || password.isBlank()) {
-            return Result.failure(
-                IllegalArgumentException("Completa usuario y contraseña.")
-            )
-        }
-        val ok = sessionPreferences.verifyAndLogin(username, password)
-        return if (ok) {
-            Result.success(Unit)
-        } else {
-            Result.failure(IllegalArgumentException("Usuario o contraseña incorrectos."))
-        }
-    }
-
-    suspend fun logout() {
-        sessionPreferences.logout()
     }
 }
