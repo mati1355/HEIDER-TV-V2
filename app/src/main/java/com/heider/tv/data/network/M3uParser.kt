@@ -17,6 +17,7 @@ object M3uParser {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     suspend fun downloadAndParse(url: String): List<ChannelEntity> = withContext(Dispatchers.IO) {
@@ -72,12 +73,14 @@ object M3uParser {
                 }
 
                 line.contains("://") -> {
+                    val resolvedName = pendingName.ifBlank { "Canal ${channelsMap.size + 1}" }
+                    val isGeoBlocked = resolvedName.contains("geo-blocked", ignoreCase = true)
                     val key = line to pendingGroup
-                    if (!channelsMap.containsKey(key)) {
+                    if (!isGeoBlocked && !channelsMap.containsKey(key)) {
                         channelsMap[key] = ChannelEntity(
                             streamUrl = line,
                             category = pendingGroup,
-                            name = pendingName.ifBlank { "Canal ${channelsMap.size + 1}" },
+                            name = resolvedName,
                             logoUrl = pendingLogo
                         )
                     }
