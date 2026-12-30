@@ -1,7 +1,10 @@
 package com.heider.tv.ui
 
+import android.net.TrafficStats
+import android.os.Process
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,6 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -50,11 +57,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.heider.tv.R
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+private const val MAX_AUTO_RETRIES = 3
 
 private enum class QualityPreset(
     val label: String,
@@ -71,17 +83,22 @@ private enum class QualityPreset(
 fun PlayerPane(
     streamUrl: String?,
     channelTitle: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = remember(context) { context as? LifecycleOwner }
     val currentUrl by rememberUpdatedState(streamUrl)
 
     var isBuffering by remember { mutableStateOf(false) }
+    var isAutoRetrying by remember { mutableStateOf(false) }
+    var autoRetryAttempt by remember { mutableIntStateOf(0) }
     var playbackError by remember { mutableStateOf<String?>(null) }
     var playbackErrorDetail by remember { mutableStateOf<String?>(null) }
     var retryCount by remember { mutableIntStateOf(0) }
     var selectedQuality by remember { mutableStateOf(QualityPreset.SD_480) }
+    var speedText by remember { mutableStateOf("0 KB/S") }
 
     val exoPlayer = remember(context) {
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
@@ -128,19 +145,30 @@ fun PlayerPane(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
+                    autoRetryAttempt = 0
+                    isAutoRetrying = false
                     playbackError = null
                     playbackErrorDetail = null
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                playbackError = buildReadableError(error)
-                val causeText = error.cause?.message?.take(120)
-                playbackErrorDetail = if (!causeText.isNullOrBlank()) {
-                    "${error.errorCodeName} • $causeText"
+                if (isRetryableError(error) && autoRetryAttempt < MAX_AUTO_RETRIES) {
+                    autoRetryAttempt += 1
+                    isAutoRetrying = true
+                    isBuffering = true
+                    playbackError = null
+                    playbackErrorDetail = null
                 } else {
-                    error.errorCodeName
+                    isAutoRetrying = false
+                    isBuffering = false
+                    playbackError = buildReadableError(error)
+                    val causeText = error.cause?.message?.take(120)
+                    playbackErrorDetail = if (!causeText.isNullOrBlank()) {
+                        "${error.errorCodeName} • $causeText"
+                    } else {
+                        error.errorCodeName
+                    }
                 }
             }
         }
@@ -158,7 +186,7 @@ fun PlayerPane(
                 Lifecycle.Event.ON_STOP -> exoPlayer.pause()
 
                 Lifecycle.Event.ON_RESUME -> {
-                    if (!currentUrl.isNullOrBlank()) {
+                    if (!currentUrl.isNullOrBlank() && playbackError == null) {
                         exoPlayer.play()
                     }
                 }
@@ -173,19 +201,62 @@ fun PlayerPane(
     }
 
     LaunchedEffect(streamUrl, retryCount) {
+        speedText = "0 KB/S"
+        autoRetryAttempt = 0
+        isAutoRetrying = false
+        playbackError = null
+        playbackErrorDetail = null
         if (streamUrl.isNullOrBlank()) {
-            playbackError = null
-            playbackErrorDetail = null
             isBuffering = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
         } else {
-            playbackError = null
-            playbackErrorDetail = null
             isBuffering = true
             exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
+        }
+    }
+
+    LaunchedEffect(streamUrl, isAutoRetrying, autoRetryAttempt) {
+        val url = streamUrl
+        if (!isAutoRetrying || url.isNullOrBlank()) return@LaunchedEffect
+        delay(1_500L)
+        exoPlayer.setMediaItem(MediaItem.fromUri(url))
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    LaunchedEffect(streamUrl, isBuffering, playbackError) {
+        if (streamUrl.isNullOrBlank() || playbackError != null) {
+            speedText = "0 KB/S"
+            return@LaunchedEffect
+        }
+        if (!isBuffering) return@LaunchedEffect
+
+        val uid = Process.myUid()
+        var lastBytes = TrafficStats.getUidRxBytes(uid)
+        var lastTime = System.currentTimeMillis()
+        if (lastBytes < 0L) {
+            speedText = ""
+            return@LaunchedEffect
+        }
+
+        while (true) {
+            delay(1_000L)
+            val nowBytes = TrafficStats.getUidRxBytes(uid)
+            val nowTime = System.currentTimeMillis()
+            val deltaMs = (nowTime - lastTime).coerceAtLeast(1L)
+            if (nowBytes >= lastBytes) {
+                val kbps = ((nowBytes - lastBytes) * 1000.0 / deltaMs) / 1024.0
+                speedText = if (kbps >= 1024.0) {
+                    String.format(Locale.US, "%.1f MB/S", kbps / 1024.0)
+                } else {
+                    String.format(Locale.US, "%.0f KB/S", kbps)
+                }
+            }
+            lastBytes = nowBytes
+            lastTime = nowTime
         }
     }
 
@@ -214,7 +285,7 @@ fun PlayerPane(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Carga tu propia lista M3U desde el botón superior.",
+                    text = "Elige una señal a la derecha o carga una lista M3U arriba.",
                     color = Color(0xFF94A3B8),
                     fontSize = 12.sp,
                     textAlign = TextAlign.Center
@@ -261,14 +332,53 @@ fun PlayerPane(
                         )
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 10.dp, bottom = 52.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xB3060E1A))
+                        .border(1.dp, Color(0x6638BDF8), RoundedCornerShape(6.dp))
+                        .clickable(onClick = onToggleFullscreen)
+                        .focusable()
+                        .padding(6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    FullscreenCornerIcon(
+                        isFullscreen = isFullscreen,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             if (isBuffering && playbackError == null) {
-                CircularProgressIndicator(
-                    color = Color(0xFF38BDF8),
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(40.dp)
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = Color(0xFF38BDF8),
+                        strokeWidth = 3.5.dp,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    if (isAutoRetrying) {
+                        Text(
+                            text = "Reconectando ($autoRetryAttempt/$MAX_AUTO_RETRIES)...",
+                            color = Color(0xFFFACC15),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    if (speedText.isNotBlank()) {
+                        Text(
+                            text = speedText,
+                            color = Color(0xFFF8FAFC),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
 
             if (playbackError != null) {
@@ -346,16 +456,73 @@ private fun QualityChip(
     }
 }
 
+@Composable
+private fun FullscreenCornerIcon(
+    isFullscreen: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val s = size.minDimension
+        val stroke = Stroke(
+            width = 2.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round
+        )
+        val pad = s * 0.14f
+        val len = s * 0.24f
+        val c = Color.White
+        val path = Path().apply {
+            if (!isFullscreen) {
+                moveTo(pad, pad + len); lineTo(pad, pad); lineTo(pad + len, pad)
+                moveTo(s - pad - len, pad); lineTo(s - pad, pad); lineTo(s - pad, pad + len)
+                moveTo(pad, s - pad - len); lineTo(pad, s - pad); lineTo(pad + len, s - pad)
+                moveTo(s - pad - len, s - pad); lineTo(s - pad, s - pad); lineTo(s - pad, s - pad - len)
+            } else {
+                moveTo(pad, pad + len); lineTo(pad + len, pad + len); lineTo(pad + len, pad)
+                moveTo(s - pad - len, pad); lineTo(s - pad - len, pad + len); lineTo(s - pad, pad + len)
+                moveTo(pad, s - pad - len); lineTo(pad + len, s - pad - len); lineTo(pad + len, s - pad)
+                moveTo(s - pad - len, s - pad); lineTo(s - pad - len, s - pad - len); lineTo(s - pad, s - pad - len)
+            }
+        }
+        drawPath(path = path, color = c, style = stroke)
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun isRetryableError(error: PlaybackException): Boolean {
+    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+    return when (error.errorCode) {
+        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> true
+
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+            httpCode == 404 || (httpCode != null && httpCode in 500..599)
+
+        else -> false
+    }
+}
+
+@OptIn(UnstableApi::class)
 private fun buildReadableError(error: PlaybackException): String {
+    val httpCode = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
     return when (error.errorCode) {
         PlaybackException.ERROR_CODE_IO_CLEARTEXT_NOT_PERMITTED ->
             "El canal usa http:// y la app bloqueó esa conexión."
 
-        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
-            "El servidor rechazó el canal (caído, bloqueado o geo-restringido)."
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> when {
+            httpCode == 403 -> "El servidor bloqueó el acceso a este canal (403)."
+            httpCode == 404 -> "Canal no encontrado o fragmento vencido (404)."
+            httpCode != null && httpCode in 500..599 ->
+                "El servidor del canal está caído o saturado ($httpCode)."
+            else -> "El servidor rechazó el canal (código ${httpCode ?: "?"})."
+        }
 
         PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
             "El enlace de este canal ya no existe."
+
+        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ->
+            "La transmisión en vivo se desfasó. Toca Reintentar."
 
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
