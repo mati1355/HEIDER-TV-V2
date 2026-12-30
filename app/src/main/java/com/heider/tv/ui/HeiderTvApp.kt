@@ -1,6 +1,7 @@
 package com.heider.tv.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -39,18 +41,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -66,7 +77,16 @@ import coil.compose.AsyncImage
 import com.heider.tv.R
 import com.heider.tv.data.TvRepository
 import com.heider.tv.data.local.ChannelEntity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
+
+private const val FIXED_USERNAME = "Heidertv"
+private const val FIXED_PASSWORD = "Heidertv2027"
 
 private val BackgroundDark = Color(0xFF060E1A)
 private val SurfaceDark = Color(0xFF0D1B2E)
@@ -75,14 +95,42 @@ private val CardSelected = Color(0xFF193554)
 private val BorderSubtle = Color(0xFF203A59)
 private val AccentCyan = Color(0xFF38BDF8)
 private val AccentCyanDark = Color(0xFF0284C7)
+private val AccentOrange = Color(0xFFF97316)
+private val StarGold = Color(0xFFFACC15)
 private val TextPrimary = Color(0xFFF8FAFC)
 private val TextSecondary = Color(0xFF94A3B8)
-private val StarGold = Color(0xFFFACC15)
 private val ErrorRed = Color(0xFFF87171)
 
-private const val CAT_ALL = "Todos"
-private const val CAT_FAVORITES = "Favoritos"
-private const val CAT_RECENTS = "Recientes"
+private val MOVIE_KEYWORDS = listOf("movie", "pelicula", "película", "cine", "film", "cinema")
+private val SERIES_KEYWORDS = listOf("series", "serie", "novela", "telenovela", "drama")
+private val KIDS_KEYWORDS = listOf(
+    "kids", "infantil", "niño", "nino", "cartoon", "junior", "nickelodeon", "disney"
+)
+private val ANIME_KEYWORDS = listOf(
+    "anime", "animation", "animación", "animacion", "manga", "otaku"
+)
+
+private enum class SidebarSection(val label: String) {
+    TV("TV"),
+    GRATIS("GRATIS"),
+    DESTACADOS("DESTACADOS"),
+    PELICULA("PELICULA"),
+    SERIES("SERIES"),
+    KIDS("KIDS"),
+    ANIME("ANIME"),
+    EXPLORAR("EXPLORAR")
+}
+
+private enum class TopIconType {
+    SEARCH, FAVORITES, RECENTS, REFRESH, PROFILE
+}
+
+private sealed class ViewMode {
+    data class Section(val section: SidebarSection) : ViewMode()
+    object Favorites : ViewMode()
+    object Recents : ViewMode()
+    data class RawCategory(val name: String) : ViewMode()
+}
 
 private data class CategoryItem(
     val name: String,
@@ -111,57 +159,35 @@ fun HeiderTvTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun HeiderTvApp(repository: TvRepository) {
-    val isLoggedIn by repository.isLoggedIn.collectAsState(initial = null)
-    val hasUser by repository.hasUser.collectAsState(initial = false)
-    val savedUsername by repository.username.collectAsState(initial = "")
     val savedPlaylistUrl by repository.playlistUrl.collectAsState(initial = "")
+    var isAccessGranted by rememberSaveable { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = BackgroundDark
     ) {
-        when (isLoggedIn) {
-            null -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = AccentCyan)
-                }
-            }
-
-            false -> {
-                AuthScreen(
-                    hasUser = hasUser,
-                    initialUsername = savedUsername,
-                    repository = repository
-                )
-            }
-
-            true -> {
-                MainThreeColumnScreen(
-                    username = savedUsername,
-                    savedPlaylistUrl = savedPlaylistUrl,
-                    repository = repository
-                )
-            }
+        if (!isAccessGranted) {
+            AuthScreen(
+                onLoginSuccess = { isAccessGranted = true }
+            )
+        } else {
+            MainThreeColumnScreen(
+                username = FIXED_USERNAME,
+                savedPlaylistUrl = savedPlaylistUrl,
+                repository = repository,
+                onLogout = { isAccessGranted = false }
+            )
         }
     }
 }
 
 @Composable
 private fun AuthScreen(
-    hasUser: Boolean,
-    initialUsername: String,
-    repository: TvRepository
+    onLoginSuccess: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var isRegisterMode by remember(hasUser) { mutableStateOf(!hasUser) }
-    var usernameInput by remember(initialUsername) { mutableStateOf(initialUsername) }
-    var passwordInput by remember { mutableStateOf("") }
-    var confirmPasswordInput by remember { mutableStateOf("") }
+    var usernameInput by rememberSaveable { mutableStateOf("") }
+    var passwordInput by rememberSaveable { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var isBusy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     Box(
@@ -192,14 +218,14 @@ private fun AuthScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = if (isRegisterMode) "Crear acceso local" else "Iniciar sesión",
+                text = "Iniciar sesión",
                 color = TextPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Autenticación local protegida con SHA-256",
+                text = "Ingresa tu usuario y contraseña para entrar a HEIDER TV",
                 color = TextSecondary,
                 fontSize = 12.sp
             )
@@ -245,26 +271,6 @@ private fun AuthScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (isRegisterMode) {
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = confirmPasswordInput,
-                    onValueChange = {
-                        confirmPasswordInput = it
-                        errorMessage = null
-                    },
-                    label = { Text("Confirmar contraseña") },
-                    singleLine = true,
-                    visualTransformation = if (showPassword) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
             if (errorMessage != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
@@ -277,24 +283,20 @@ private fun AuthScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             Button(
-                enabled = !isBusy,
                 onClick = {
-                    scope.launch {
-                        isBusy = true
-                        errorMessage = null
-                        val result = if (isRegisterMode) {
-                            if (passwordInput != confirmPasswordInput) {
-                                Result.failure(IllegalArgumentException("Las contraseñas no coinciden."))
-                            } else {
-                                repository.register(usernameInput, passwordInput)
-                            }
-                        } else {
-                            repository.login(usernameInput, passwordInput)
+                    val cleanUser = usernameInput.trim()
+                    val cleanPass = passwordInput.trim()
+                    when {
+                        cleanUser.isEmpty() || cleanPass.isEmpty() -> {
+                            errorMessage = "Escribe el usuario y la contraseña."
                         }
-                        result.onFailure { err ->
-                            errorMessage = err.message ?: "No se pudo validar el acceso."
+                        cleanUser.equals(FIXED_USERNAME, ignoreCase = true) &&
+                            cleanPass == FIXED_PASSWORD -> {
+                            onLoginSuccess()
                         }
-                        isBusy = false
+                        else -> {
+                            errorMessage = "Usuario o contraseña incorrectos."
+                        }
                     }
                 },
                 colors = ButtonDefaults.buttonColors(
@@ -305,39 +307,10 @@ private fun AuthScreen(
                     .fillMaxWidth()
                     .height(44.dp)
             ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        color = BackgroundDark,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp)
-                    )
-                } else {
-                    Text(
-                        text = if (isRegisterMode) "Guardar y entrar" else "Entrar",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            if (hasUser) {
-                Spacer(modifier = Modifier.height(6.dp))
-                TextButton(
-                    onClick = {
-                        isRegisterMode = !isRegisterMode
-                        errorMessage = null
-                        confirmPasswordInput = ""
-                    }
-                ) {
-                    Text(
-                        text = if (isRegisterMode) {
-                            "Volver a iniciar sesión"
-                        } else {
-                            "Reemplazar cuenta local"
-                        },
-                        color = AccentCyan,
-                        fontSize = 12.sp
-                    )
-                }
+                Text(
+                    text = "Entrar",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -347,7 +320,8 @@ private fun AuthScreen(
 private fun MainThreeColumnScreen(
     username: String,
     savedPlaylistUrl: String,
-    repository: TvRepository
+    repository: TvRepository,
+    onLogout: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -357,40 +331,75 @@ private fun MainThreeColumnScreen(
     val favorites by repository.favorites.collectAsState(initial = emptyList())
     val recents by repository.recents.collectAsState(initial = emptyList())
 
-    var selectedCategory by remember { mutableStateOf(CAT_ALL) }
+    var viewMode by remember { mutableStateOf<ViewMode>(ViewMode.Section(SidebarSection.TV)) }
     var searchQuery by remember { mutableStateOf("") }
+    var isSearchOpen by remember { mutableStateOf(false) }
     var activeChannelKey by remember { mutableStateOf<Pair<String, String>?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
+    var currentClock by remember { mutableStateOf(formatCurrentTime()) }
 
-    val categoryItems = remember(allChannels, dbCategories, favorites, recents) {
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentClock = formatCurrentTime()
+            delay(15_000L)
+        }
+    }
+
+    val rawCategoryItems = remember(allChannels, dbCategories) {
         val countsByGroup = allChannels.groupingBy { it.category }.eachCount()
-        buildList {
-            add(CategoryItem(CAT_ALL, allChannels.size))
-            add(CategoryItem(CAT_FAVORITES, favorites.size))
-            add(CategoryItem(CAT_RECENTS, recents.size))
-            dbCategories.forEach { group ->
-                add(CategoryItem(group, countsByGroup[group] ?: 0))
+        dbCategories.map { group ->
+            CategoryItem(name = group, count = countsByGroup[group] ?: 0)
+        }
+    }
+
+    val isExploreDirectory = viewMode is ViewMode.Section &&
+        (viewMode as ViewMode.Section).section == SidebarSection.EXPLORAR &&
+        searchQuery.isBlank()
+
+    val filteredChannels = remember(viewMode, searchQuery, allChannels, favorites, recents) {
+        val q = searchQuery.trim()
+        if (q.isNotEmpty()) {
+            allChannels.filter {
+                it.name.contains(q, ignoreCase = true) ||
+                    it.category.contains(q, ignoreCase = true)
+            }
+        } else {
+            when (val mode = viewMode) {
+                is ViewMode.Favorites -> favorites
+                is ViewMode.Recents -> recents
+                is ViewMode.RawCategory -> allChannels.filter { it.category == mode.name }
+                is ViewMode.Section -> when (mode.section) {
+                    SidebarSection.TV -> allChannels
+                    SidebarSection.GRATIS -> allChannels.filter {
+                        !it.name.contains("not 24/7", ignoreCase = true)
+                    }
+                    SidebarSection.DESTACADOS -> favorites
+                    SidebarSection.PELICULA -> allChannels.filter { it.matchesKeywords(MOVIE_KEYWORDS) }
+                    SidebarSection.SERIES -> allChannels.filter { it.matchesKeywords(SERIES_KEYWORDS) }
+                    SidebarSection.KIDS -> allChannels.filter { it.matchesKeywords(KIDS_KEYWORDS) }
+                    SidebarSection.ANIME -> allChannels.filter { it.matchesKeywords(ANIME_KEYWORDS) }
+                    SidebarSection.EXPLORAR -> emptyList()
+                }
             }
         }
     }
 
-    val filteredChannels = remember(selectedCategory, searchQuery, allChannels, favorites, recents) {
-        val baseList = when (selectedCategory) {
-            CAT_ALL -> allChannels
-            CAT_FAVORITES -> favorites
-            CAT_RECENTS -> recents
-            else -> allChannels.filter { it.category == selectedCategory }
-        }
-        val q = searchQuery.trim()
-        if (q.isEmpty()) {
-            baseList
+    val rightPanelTitle = remember(viewMode, searchQuery, filteredChannels.size, rawCategoryItems.size) {
+        if (searchQuery.isNotBlank()) {
+            "BUSQUEDA (${filteredChannels.size})"
+        } else if (isExploreDirectory) {
+            "EXPLORAR (${rawCategoryItems.size})"
         } else {
-            baseList.filter {
-                it.name.contains(q, ignoreCase = true) ||
-                    it.category.contains(q, ignoreCase = true)
+            val base = when (val mode = viewMode) {
+                is ViewMode.Favorites -> "FAVORITOS"
+                is ViewMode.Recents -> "RECIENTES"
+                is ViewMode.RawCategory -> mode.name.uppercase()
+                is ViewMode.Section -> mode.section.label
             }
+            "$base (${filteredChannels.size})"
         }
     }
 
@@ -405,6 +414,8 @@ private fun MainThreeColumnScreen(
             PlayerPane(
                 streamUrl = activeChannel.streamUrl,
                 channelTitle = activeChannel.name,
+                isFullscreen = true,
+                onToggleFullscreen = { isFullscreen = false },
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -433,12 +444,12 @@ private fun MainThreeColumnScreen(
             .fillMaxSize()
             .background(BackgroundDark)
     ) {
-        // Barra superior
+        // Barra superior estilo Xuper adaptada a HEIDER TV
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(SurfaceDark)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -447,65 +458,97 @@ private fun MainThreeColumnScreen(
                 contentDescription = "HEIDER TV",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(28.dp)
                     .clip(RoundedCornerShape(6.dp))
             )
-            Column {
-                Text(
-                    text = "HEIDER TV",
-                    color = AccentCyan,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                if (username.isNotBlank()) {
-                    Text(
-                        text = username,
-                        color = TextSecondary,
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            Text(
+                text = "HEIDER TV",
+                color = AccentCyan,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
 
-            Spacer(modifier = Modifier.width(6.dp))
-
-            // Buscador compacto
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(CardDark)
-                    .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (searchQuery.isEmpty()) {
-                    Text(
-                        text = "Buscar canal...",
-                        color = TextSecondary,
-                        fontSize = 12.sp
-                    )
-                }
-                BasicTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
-                    cursorBrush = SolidColor(AccentCyan),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            TopBarActionButton(
+            // Botón principal de lista M3U
+            TopPillButton(
                 label = "Lista M3U",
-                accent = true,
                 onClick = { showPlaylistDialog = true }
             )
 
-            TopBarActionButton(
-                label = if (isRefreshing) "..." else "Recargar",
+            if (isSearchOpen) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CardDark)
+                        .border(1.dp, AccentCyan, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Buscar en todos los canales...",
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 12.sp),
+                        cursorBrush = SolidColor(AccentCyan),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Text(
+                    text = "✕",
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable {
+                            searchQuery = ""
+                            isSearchOpen = false
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+
+            if (!isSearchOpen) {
+                TopIconButton(
+                    icon = TopIconType.SEARCH,
+                    isActive = searchQuery.isNotBlank(),
+                    onClick = { isSearchOpen = true }
+                )
+            }
+
+            TopIconButton(
+                icon = TopIconType.FAVORITES,
+                isActive = viewMode is ViewMode.Favorites,
+                activeColor = StarGold,
+                onClick = {
+                    searchQuery = ""
+                    viewMode = ViewMode.Favorites
+                }
+            )
+
+            TopIconButton(
+                icon = TopIconType.RECENTS,
+                isActive = viewMode is ViewMode.Recents,
+                onClick = {
+                    searchQuery = ""
+                    viewMode = ViewMode.Recents
+                }
+            )
+
+            TopIconButton(
+                icon = TopIconType.REFRESH,
+                isActive = isRefreshing,
                 enabled = !isRefreshing && savedPlaylistUrl.isNotBlank(),
                 onClick = {
                     scope.launch {
@@ -529,9 +572,25 @@ private fun MainThreeColumnScreen(
                 }
             )
 
-            TopBarActionButton(
-                label = "Salir",
-                onClick = { scope.launch { repository.logout() } }
+            TopIconButton(
+                icon = TopIconType.PROFILE,
+                isActive = showProfileDialog,
+                onClick = { showProfileDialog = true }
+            )
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(18.dp)
+                    .background(BorderSubtle)
+            )
+
+            Text(
+                text = currentClock,
+                color = TextPrimary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
 
@@ -542,36 +601,104 @@ private fun MainThreeColumnScreen(
                 .background(BorderSubtle)
         )
 
-        // Interfaz horizontal de 3 columnas
+        // Distribución de 3 columnas: Menú | Reproductor grande | Canales
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            // Columna 1: Categorías
+            // Columna 1: Secciones principales
+            LazyColumn(
+                modifier = Modifier
+                    .weight(0.18f)
+                    .fillMaxHeight()
+                    .background(SurfaceDark),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(SidebarSection.values()) { section ->
+                    val isSelected = when (val mode = viewMode) {
+                        is ViewMode.Section -> mode.section == section
+                        is ViewMode.RawCategory -> section == SidebarSection.EXPLORAR
+                        else -> false
+                    }
+                    SidebarSectionRow(
+                        section = section,
+                        isSelected = isSelected,
+                        onClick = {
+                            searchQuery = ""
+                            viewMode = ViewMode.Section(section)
+                        }
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(BorderSubtle)
+            )
+
+            // Columna 2: Reproductor grande en el centro
             Column(
                 modifier = Modifier
-                    .weight(0.22f)
+                    .weight(0.54f)
                     .fillMaxHeight()
-                    .background(SurfaceDark)
+                    .background(Color.Black)
             ) {
-                Text(
-                    text = "CATEGORÍAS",
-                    color = TextSecondary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                PlayerPane(
+                    streamUrl = activeChannel?.streamUrl,
+                    channelTitle = activeChannel?.name.orEmpty(),
+                    isFullscreen = false,
+                    onToggleFullscreen = {
+                        if (activeChannel != null) isFullscreen = true
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 )
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(categoryItems, key = { it.name }) { item ->
-                        CategoryRow(
-                            item = item,
-                            isSelected = selectedCategory == item.name,
-                            onClick = { selectedCategory = item.name }
+
+                if (activeChannel != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(BorderSubtle)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SurfaceDark)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeChannel.name,
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = activeChannel.category,
+                                color = TextSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        SmallActionButton(
+                            label = if (activeChannel.isFavorite) "★ Fav" else "☆ Fav",
+                            onClick = { scope.launch { repository.toggleFavorite(activeChannel) } }
+                        )
+                        SmallActionButton(
+                            label = "Pantalla",
+                            accent = true,
+                            onClick = { isFullscreen = true }
                         )
                     }
                 }
@@ -584,45 +711,80 @@ private fun MainThreeColumnScreen(
                     .background(BorderSubtle)
             )
 
-            // Columna 2: Canales
+            // Columna 3: Lista de canales (o categorías al pulsar EXPLORAR)
             Column(
                 modifier = Modifier
-                    .weight(0.32f)
+                    .weight(0.28f)
                     .fillMaxHeight()
                     .background(BackgroundDark)
             ) {
-                Text(
-                    text = "${selectedCategory.uppercase()} (${filteredChannels.size})",
-                    color = TextSecondary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-
-                if (filteredChannels.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (viewMode is ViewMode.RawCategory && searchQuery.isBlank()) {
                         Text(
-                            text = if (allChannels.isEmpty()) {
-                                "Sin canales todavía.\nToca \"Lista M3U\" para cargar tu lista."
-                            } else {
-                                "No hay canales en esta vista."
-                            },
-                            color = TextSecondary,
-                            fontSize = 12.sp
+                            text = "←",
+                            color = AccentCyan,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable {
+                                    viewMode = ViewMode.Section(SidebarSection.EXPLORAR)
+                                }
+                                .padding(horizontal = 4.dp)
                         )
                     }
+                    Text(
+                        text = rightPanelTitle,
+                        color = TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (isExploreDirectory) {
+                    if (rawCategoryItems.isEmpty()) {
+                        EmptyListNotice("Carga una lista M3U desde el botón superior para explorar categorías.")
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(rawCategoryItems, key = { it.name }) { cat ->
+                                ExploreCategoryRow(
+                                    item = cat,
+                                    onClick = { viewMode = ViewMode.RawCategory(cat.name) }
+                                )
+                            }
+                        }
+                    }
+                } else if (filteredChannels.isEmpty()) {
+                    val emptyMessage = when {
+                        allChannels.isEmpty() ->
+                            "Sin canales todavía.\nToca \"Lista M3U\" arriba para cargar tu lista."
+                        viewMode is ViewMode.Favorites ->
+                            "Aún no tienes favoritos.\nToca ☆ en un canal para guardarlo."
+                        viewMode is ViewMode.Section &&
+                            (viewMode as ViewMode.Section).section == SidebarSection.DESTACADOS ->
+                            "Marca canales con ☆ para verlos aquí en Destacados."
+                        else ->
+                            "No hay canales para esta sección en tu lista actual."
+                    }
+                    EmptyListNotice(emptyMessage)
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         items(
                             items = filteredChannels,
@@ -641,75 +803,6 @@ private fun MainThreeColumnScreen(
                                 }
                             )
                         }
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .fillMaxHeight()
-                    .background(BorderSubtle)
-            )
-
-            // Columna 3: Reproductor e información
-            Column(
-                modifier = Modifier
-                    .weight(0.46f)
-                    .fillMaxHeight()
-                    .background(Color.Black)
-            ) {
-                PlayerPane(
-                    streamUrl = activeChannel?.streamUrl,
-                    channelTitle = activeChannel?.name.orEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(BorderSubtle)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SurfaceDark)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = activeChannel?.name ?: "Ningún canal activo",
-                            color = TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = activeChannel?.category ?: "Listo para reproducir",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    if (activeChannel != null) {
-                        TopBarActionButton(
-                            label = if (activeChannel.isFavorite) "★ Fav" else "☆ Fav",
-                            onClick = { scope.launch { repository.toggleFavorite(activeChannel) } }
-                        )
-                        TopBarActionButton(
-                            label = "Pantalla",
-                            accent = true,
-                            onClick = { isFullscreen = true }
-                        )
                     }
                 }
             }
@@ -741,11 +834,44 @@ private fun MainThreeColumnScreen(
             }
         )
     }
+
+    if (showProfileDialog) {
+        ProfileDialog(
+            username = username,
+            totalChannels = allChannels.size,
+            favoritesCount = favorites.size,
+            onOpenPlaylist = {
+                showProfileDialog = false
+                showPlaylistDialog = true
+            },
+            onLogout = {
+                showProfileDialog = false
+                onLogout()
+            },
+            onDismiss = { showProfileDialog = false }
+        )
+    }
 }
 
 @Composable
-private fun CategoryRow(
-    item: CategoryItem,
+private fun EmptyListNotice(message: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = message,
+            color = TextSecondary,
+            fontSize = 11.sp
+        )
+    }
+}
+
+@Composable
+private fun SidebarSectionRow(
+    section: SidebarSection,
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
@@ -760,6 +886,11 @@ private fun CategoryRow(
         isSelected -> AccentCyanDark
         else -> Color.Transparent
     }
+    val contentColor = when {
+        section == SidebarSection.GRATIS && isSelected -> StarGold
+        isSelected -> AccentCyan
+        else -> TextPrimary
+    }
 
     Row(
         modifier = Modifier
@@ -770,23 +901,58 @@ private fun CategoryRow(
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onClick)
             .focusable()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        SidebarIcon(
+            section = section,
+            color = if (section == SidebarSection.GRATIS) AccentOrange else contentColor,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = section.label,
+            color = contentColor,
+            fontSize = 11.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ExploreCategoryRow(
+    item: CategoryItem,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) CardDark else SurfaceDark)
+            .border(1.dp, if (isFocused) AccentCyan else BorderSubtle, RoundedCornerShape(8.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .focusable()
+            .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = item.name,
-            color = if (isSelected) AccentCyan else TextPrimary,
-            fontSize = 12.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+            color = TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = item.count.toString(),
-            color = TextSecondary,
-            fontSize = 11.sp
+            color = AccentCyan,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold
         )
     }
 }
@@ -806,7 +972,7 @@ private fun ChannelRow(
     }
     val borderColor = when {
         isFocused -> AccentCyan
-        isSelected -> AccentCyanDark
+        isSelected -> AccentCyan
         else -> BorderSubtle
     }
 
@@ -819,13 +985,13 @@ private fun ChannelRow(
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onSelect)
             .focusable()
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .size(width = 40.dp, height = 30.dp)
+                .clip(RoundedCornerShape(5.dp))
                 .background(CardDark),
             contentAlignment = Alignment.Center
         ) {
@@ -833,7 +999,7 @@ private fun ChannelRow(
             Text(
                 text = initials,
                 color = AccentCyan,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
             if (channel.logoUrl.isNotBlank()) {
@@ -846,81 +1012,364 @@ private fun ChannelRow(
             }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(7.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = channel.name,
-                color = if (isSelected) AccentCyan else TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = channel.category,
-                color = TextSecondary,
-                fontSize = 10.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = channel.name,
+            color = if (isSelected) AccentCyan else TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
 
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
+                .clip(RoundedCornerShape(4.dp))
                 .clickable(onClick = onToggleFavorite)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 4.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = if (channel.isFavorite) "★" else "☆",
                 color = if (channel.isFavorite) StarGold else TextSecondary,
-                fontSize = 16.sp
+                fontSize = 14.sp
             )
         }
     }
 }
 
 @Composable
-private fun TopBarActionButton(
+private fun TopPillButton(
     label: String,
-    accent: Boolean = false,
-    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val bgColor = when {
-        !enabled -> CardDark.copy(alpha = 0.4f)
-        accent -> AccentCyan
-        else -> CardDark
-    }
-    val textColor = when {
-        !enabled -> TextSecondary
-        accent -> BackgroundDark
-        else -> TextPrimary
-    }
-    val borderColor = if (isFocused) AccentCyan else BorderSubtle
-
-    Box(
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isFocused) CardSelected else CardDark)
+            .border(1.dp, if (isFocused) StarGold else BorderSubtle, RoundedCornerShape(16.dp))
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(enabled = enabled, onClick = onClick)
-            .focusable(enabled = enabled)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+            .clickable(onClick = onClick)
+            .focusable()
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Text(
+            text = "★",
+            color = StarGold,
+            fontSize = 11.sp
+        )
+        Text(
             text = label,
-            color = textColor,
+            color = TextPrimary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
     }
+}
+
+@Composable
+private fun TopIconButton(
+    icon: TopIconType,
+    isActive: Boolean = false,
+    activeColor: Color = AccentCyan,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val bgColor = when {
+        !enabled -> Color.Transparent
+        isActive -> CardSelected
+        isFocused -> CardDark
+        else -> Color(0xFF102238)
+    }
+    val tint = when {
+        !enabled -> TextSecondary.copy(alpha = 0.45f)
+        isActive -> activeColor
+        isFocused -> AccentCyan
+        else -> TextPrimary
+    }
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(
+                width = 1.dp,
+                color = if (isFocused || isActive) activeColor else Color.Transparent,
+                shape = CircleShape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(enabled = enabled, onClick = onClick)
+            .focusable(enabled = enabled),
+        contentAlignment = Alignment.Center
+    ) {
+        TopBarIcon(
+            type = icon,
+            color = tint,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun SmallActionButton(
+    label: String,
+    accent: Boolean = false,
+    onClick: () -> Unit
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (accent) AccentCyan else CardDark)
+            .border(1.dp, if (isFocused) AccentCyan else BorderSubtle, RoundedCornerShape(8.dp))
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .focusable()
+            .padding(horizontal = 9.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (accent) BackgroundDark else TextPrimary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SidebarIcon(
+    section: SidebarSection,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val s = size.minDimension
+        val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (section) {
+            SidebarSection.TV -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(s * 0.1f, s * 0.18f),
+                    size = Size(s * 0.8f, s * 0.54f),
+                    cornerRadius = CornerRadius(s * 0.12f, s * 0.12f),
+                    style = stroke
+                )
+                drawLine(
+                    color = color,
+                    start = Offset(s * 0.34f, s * 0.82f),
+                    end = Offset(s * 0.66f, s * 0.82f),
+                    strokeWidth = 1.7.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                val play = Path().apply {
+                    moveTo(s * 0.43f, s * 0.33f)
+                    lineTo(s * 0.43f, s * 0.57f)
+                    lineTo(s * 0.62f, s * 0.45f)
+                    close()
+                }
+                drawPath(path = play, color = color)
+            }
+
+            SidebarSection.GRATIS -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(s * 0.1f, s * 0.25f),
+                    size = Size(s * 0.8f, s * 0.50f),
+                    cornerRadius = CornerRadius(s * 0.16f, s * 0.16f),
+                    style = stroke
+                )
+                drawCircle(color = color, radius = s * 0.1f, center = Offset(s * 0.34f, s * 0.5f))
+                drawLine(
+                    color = color,
+                    start = Offset(s * 0.52f, s * 0.5f),
+                    end = Offset(s * 0.74f, s * 0.5f),
+                    strokeWidth = 1.7.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            SidebarSection.DESTACADOS -> {
+                drawStarPath(
+                    color = color,
+                    center = Offset(s * 0.5f, s * 0.5f),
+                    outerRadius = s * 0.42f,
+                    filled = true
+                )
+            }
+
+            SidebarSection.PELICULA -> {
+                drawCircle(color = color, radius = s * 0.4f, center = Offset(s * 0.5f, s * 0.5f), style = stroke)
+                drawCircle(color = color, radius = s * 0.08f, center = Offset(s * 0.5f, s * 0.30f))
+                drawCircle(color = color, radius = s * 0.08f, center = Offset(s * 0.5f, s * 0.70f))
+                drawCircle(color = color, radius = s * 0.08f, center = Offset(s * 0.30f, s * 0.5f))
+                drawCircle(color = color, radius = s * 0.08f, center = Offset(s * 0.70f, s * 0.5f))
+            }
+
+            SidebarSection.SERIES -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(s * 0.12f, s * 0.16f),
+                    size = Size(s * 0.76f, s * 0.68f),
+                    cornerRadius = CornerRadius(s * 0.1f, s * 0.1f),
+                    style = stroke
+                )
+                drawLine(color, Offset(s * 0.3f, s * 0.16f), Offset(s * 0.3f, s * 0.84f), strokeWidth = 1.4.dp.toPx())
+                drawLine(color, Offset(s * 0.7f, s * 0.16f), Offset(s * 0.7f, s * 0.84f), strokeWidth = 1.4.dp.toPx())
+                drawLine(color, Offset(s * 0.3f, s * 0.5f), Offset(s * 0.7f, s * 0.5f), strokeWidth = 1.4.dp.toPx())
+            }
+
+            SidebarSection.KIDS -> {
+                drawCircle(color = color, radius = s * 0.38f, center = Offset(s * 0.5f, s * 0.52f), style = stroke)
+                drawCircle(color = color, radius = s * 0.06f, center = Offset(s * 0.37f, s * 0.44f))
+                drawCircle(color = color, radius = s * 0.06f, center = Offset(s * 0.63f, s * 0.44f))
+                drawArc(
+                    color = color,
+                    startAngle = 20f,
+                    sweepAngle = 140f,
+                    useCenter = false,
+                    topLeft = Offset(s * 0.33f, s * 0.48f),
+                    size = Size(s * 0.34f, s * 0.24f),
+                    style = stroke
+                )
+            }
+
+            SidebarSection.ANIME -> {
+                drawCircle(color = color, radius = s * 0.14f, center = Offset(s * 0.28f, s * 0.26f), style = stroke)
+                drawCircle(color = color, radius = s * 0.14f, center = Offset(s * 0.72f, s * 0.26f), style = stroke)
+                drawCircle(color = color, radius = s * 0.32f, center = Offset(s * 0.5f, s * 0.56f), style = stroke)
+                drawCircle(color = color, radius = s * 0.05f, center = Offset(s * 0.39f, s * 0.52f))
+                drawCircle(color = color, radius = s * 0.05f, center = Offset(s * 0.61f, s * 0.52f))
+            }
+
+            SidebarSection.EXPLORAR -> {
+                drawCircle(color = color, radius = s * 0.4f, center = Offset(s * 0.5f, s * 0.5f), style = stroke)
+                val needle = Path().apply {
+                    moveTo(s * 0.64f, s * 0.36f)
+                    lineTo(s * 0.54f, s * 0.56f)
+                    lineTo(s * 0.36f, s * 0.64f)
+                    lineTo(s * 0.46f, s * 0.44f)
+                    close()
+                }
+                drawPath(path = needle, color = color)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopBarIcon(
+    type: TopIconType,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val s = size.minDimension
+        val stroke = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (type) {
+            TopIconType.SEARCH -> {
+                drawCircle(color = color, radius = s * 0.28f, center = Offset(s * 0.44f, s * 0.44f), style = stroke)
+                drawLine(
+                    color = color,
+                    start = Offset(s * 0.64f, s * 0.64f),
+                    end = Offset(s * 0.86f, s * 0.86f),
+                    strokeWidth = 1.8.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+
+            TopIconType.FAVORITES -> {
+                drawStarPath(
+                    color = color,
+                    center = Offset(s * 0.5f, s * 0.5f),
+                    outerRadius = s * 0.42f,
+                    filled = false,
+                    strokeWidth = 1.7.dp.toPx()
+                )
+            }
+
+            TopIconType.RECENTS -> {
+                drawCircle(color = color, radius = s * 0.38f, center = Offset(s * 0.5f, s * 0.5f), style = stroke)
+                drawLine(color, Offset(s * 0.5f, s * 0.5f), Offset(s * 0.5f, s * 0.28f), strokeWidth = 1.7.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color, Offset(s * 0.5f, s * 0.5f), Offset(s * 0.68f, s * 0.56f), strokeWidth = 1.7.dp.toPx(), cap = StrokeCap.Round)
+            }
+
+            TopIconType.REFRESH -> {
+                drawArc(
+                    color = color,
+                    startAngle = 40f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(s * 0.16f, s * 0.16f),
+                    size = Size(s * 0.68f, s * 0.68f),
+                    style = stroke
+                )
+                val arrow = Path().apply {
+                    moveTo(s * 0.84f, s * 0.16f)
+                    lineTo(s * 0.86f, s * 0.37f)
+                    lineTo(s * 0.66f, s * 0.31f)
+                    close()
+                }
+                drawPath(path = arrow, color = color)
+            }
+
+            TopIconType.PROFILE -> {
+                drawCircle(color = color, radius = s * 0.18f, center = Offset(s * 0.5f, s * 0.34f), style = stroke)
+                drawArc(
+                    color = color,
+                    startAngle = 195f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(s * 0.18f, s * 0.56f),
+                    size = Size(s * 0.64f, s * 0.42f),
+                    style = stroke
+                )
+            }
+        }
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStarPath(
+    color: Color,
+    center: Offset,
+    outerRadius: Float,
+    filled: Boolean,
+    strokeWidth: Float = 0f
+) {
+    val innerRadius = outerRadius * 0.45f
+    val path = Path()
+    for (i in 0 until 10) {
+        val angle = Math.toRadians((-90 + i * 36).toDouble())
+        val r = if (i % 2 == 0) outerRadius else innerRadius
+        val x = center.x + (r * cos(angle)).toFloat()
+        val y = center.y + (r * sin(angle)).toFloat()
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+    if (filled) {
+        drawPath(path = path, color = color)
+    } else {
+        drawPath(path = path, color = color, style = Stroke(width = strokeWidth, join = StrokeJoin.Round))
+    }
+}
+
+private fun ChannelEntity.matchesKeywords(keywords: List<String>): Boolean {
+    return keywords.any { kw ->
+        category.contains(kw, ignoreCase = true) ||
+            name.contains(kw, ignoreCase = true)
+    }
+}
+
+private fun formatCurrentTime(): String {
+    return SimpleDateFormat("hh:mm a", Locale.US).format(Date())
 }
 
 @Composable
@@ -1034,6 +1483,70 @@ private fun PlaylistDialog(
                     enabled = !isLoading,
                     onClick = onDismiss
                 ) {
+                    Text("Cerrar", color = TextSecondary)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun ProfileDialog(
+    username: String,
+    totalChannels: Int,
+    favoritesCount: Int,
+    onOpenPlaylist: () -> Unit,
+    onLogout: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Text(
+                text = "Perfil local",
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Usuario: ${username.ifBlank { "Local" }}",
+                    color = AccentCyan,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Canales cargados: $totalChannels",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = "Favoritos guardados: $favoritesCount",
+                    color = TextSecondary,
+                    fontSize = 12.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onOpenPlaylist,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan,
+                    contentColor = BackgroundDark
+                )
+            ) {
+                Text("Lista M3U", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = onLogout) {
+                    Text("Salir", color = ErrorRed)
+                }
+                TextButton(onClick = onDismiss) {
                     Text("Cerrar", color = TextSecondary)
                 }
             }
