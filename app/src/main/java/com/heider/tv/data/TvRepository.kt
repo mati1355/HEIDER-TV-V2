@@ -43,6 +43,70 @@ class TvRepository(
         sessionPreferences.setFixedLoggedIn(loggedIn = false)
     }
 
+    suspend fun ensureDefaultPlaylistsLoaded(defaultUrls: List<String>): Result<PlaylistLoadResult>? =
+        withContext(Dispatchers.IO) {
+            try {
+                val existingUrls = sessionPreferences.playlistUrls.first()
+                val existingChannels = channelDao.getAllChannels()
+                if (existingUrls.isNotEmpty() || existingChannels.isNotEmpty()) {
+                    return@withContext null
+                }
+
+                val cleanDefaults = defaultUrls
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                if (cleanDefaults.isEmpty()) return@withContext null
+
+                val combined = LinkedHashMap<Pair<String, String>, ChannelEntity>()
+                val loadedUrls = mutableListOf<String>()
+                val failedUrls = mutableListOf<String>()
+
+                for (url in cleanDefaults) {
+                    try {
+                        val parsed = M3uParser.downloadAndParse(url)
+                        if (parsed.isEmpty()) {
+                            failedUrls.add(url)
+                        } else {
+                            loadedUrls.add(url)
+                            for (channel in parsed) {
+                                val key = channel.streamUrl to channel.category
+                                if (!combined.containsKey(key)) {
+                                    combined[key] = channel
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failedUrls.add(url)
+                    }
+                }
+
+                if (combined.isEmpty()) {
+                    return@withContext Result.failure(
+                        IOException("No se pudieron cargar las listas gratis. Revisa tu conexión.")
+                    )
+                }
+
+                channelDao.insertAll(combined.values.toList())
+                sessionPreferences.savePlaylistUrls(loadedUrls)
+
+                val total = channelDao.getAllChannels().size
+                Result.success(
+                    PlaylistLoadResult(
+                        loadedCount = combined.size,
+                        totalCount = total,
+                        failedUrls = failedUrls
+                    )
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
     suspend fun addPlaylist(url: String): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
         try {
             val cleanUrl = url.trim()
