@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,6 +67,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -88,6 +90,16 @@ import kotlin.math.sin
 
 private const val FIXED_USERNAME = "Heidertv"
 private const val FIXED_PASSWORD = "Heidertv2027"
+
+private val GOD_MESSAGES = listOf(
+    "Que la paz de Dios guarde hoy tu corazón y el de tu familia. No temas ante las dificultades, porque nunca caminas solo.",
+    "Dios renueva tus fuerzas cada mañana. Confía en Su tiempo perfecto, porque lo que hoy parece difícil mañana será testimonio.",
+    "Aunque el camino se sienta pesado, la gracia de Dios te sostiene. Entrega tus preocupaciones en oración y descansa en Su amor.",
+    "Que la bendición de Dios llene tu hogar de salud, armonía y alegría. Agradece lo que hoy tienes y espera con fe lo que viene.",
+    "Cuando sientas que no puedes más, recuerda que para Dios nada es imposible. Mantén firme tu fe y sigue adelante con valor.",
+    "Cada nuevo día es una muestra del amor y la misericordia de Dios. Camina con humildad, haz el bien y confía siempre en Su guía.",
+    "Dios escucha cada oración sincera, incluso las que nacen en silencio. Guarda la calma, porque Él siempre obra a tu favor."
+)
 
 private data class PresetPlaylist(
     val label: String,
@@ -122,6 +134,7 @@ private val CardSelected = Color(0xFF193554)
 private val BorderSubtle = Color(0xFF203A59)
 private val AccentCyan = Color(0xFF38BDF8)
 private val AccentCyanDark = Color(0xFF0284C7)
+private val AccentGreen = Color(0xFF22C55E)
 private val AccentOrange = Color(0xFFF97316)
 private val StarGold = Color(0xFFFACC15)
 private val TextPrimary = Color(0xFFF8FAFC)
@@ -272,11 +285,27 @@ private fun AuthScreen(
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AccentGreen.copy(alpha = 0.14f))
+                    .border(1.dp, AccentGreen.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "Esta app es totalmente gratis",
+                    color = AccentGreen,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Ingresa tu usuario y contraseña para entrar a HEIDER TV",
                 color = TextSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center
             )
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -361,6 +390,15 @@ private fun AuthScreen(
                     fontWeight = FontWeight.Bold
                 )
             }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Que Dios bendiga tu hogar hoy y siempre.",
+                color = StarGold,
+                fontSize = 11.sp,
+                fontStyle = FontStyle.Italic,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }
@@ -387,6 +425,14 @@ private fun MainThreeColumnScreen(
     var isFullscreen by remember { mutableStateOf(false) }
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
+    var showWelcomeNotice by rememberSaveable { mutableStateOf(true) }
+    var messageIndex by rememberSaveable {
+        mutableIntStateOf(
+            ((System.currentTimeMillis() / 1000L) % GOD_MESSAGES.size.toLong())
+                .toInt()
+                .coerceIn(0, GOD_MESSAGES.lastIndex)
+        )
+    }
     var isRefreshing by remember { mutableStateOf(false) }
     var isAutoLoadingDefaults by remember { mutableStateOf(false) }
     var currentClock by remember { mutableStateOf(formatCurrentTime()) }
@@ -899,6 +945,16 @@ private fun MainThreeColumnScreen(
         }
     }
 
+    if (showWelcomeNotice) {
+        WelcomeNoticeDialog(
+            message = GOD_MESSAGES[messageIndex],
+            onNextMessage = {
+                messageIndex = (messageIndex + 1) % GOD_MESSAGES.size
+            },
+            onDismiss = { showWelcomeNotice = false }
+        )
+    }
+
     if (showPlaylistDialog) {
         PlaylistDialog(
             savedUrls = savedPlaylistUrls,
@@ -922,6 +978,10 @@ private fun MainThreeColumnScreen(
             playlistsCount = savedPlaylistUrls.size,
             totalChannels = allChannels.size,
             favoritesCount = favorites.size,
+            onOpenNotice = {
+                showProfileDialog = false
+                showWelcomeNotice = true
+            },
             onOpenPlaylist = {
                 showProfileDialog = false
                 showPlaylistDialog = true
@@ -933,6 +993,119 @@ private fun MainThreeColumnScreen(
             onDismiss = { showProfileDialog = false }
         )
     }
+}
+
+@Composable
+private fun WelcomeNoticeDialog(
+    message: String,
+    onNextMessage: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_heider_tv),
+                    contentDescription = "HEIDER TV",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Column {
+                    Text(
+                        text = "AVISO IMPORTANTE",
+                        color = AccentCyan,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "HEIDER TV",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AccentGreen.copy(alpha = 0.14f))
+                        .border(1.dp, AccentGreen.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "ESTA APP ES TOTALMENTE GRATIS",
+                        color = AccentGreen,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "No tiene cobros ni suscripciones. Si alguien te pidió dinero por ella, te engañó.",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CardDark)
+                        .border(1.dp, StarGold.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "★ Un mensaje de Dios para ti ★",
+                        color = StarGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "\"$message\"",
+                        color = TextPrimary,
+                        fontSize = 12.sp,
+                        fontStyle = FontStyle.Italic,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentCyan,
+                    contentColor = BackgroundDark
+                )
+            ) {
+                Text("Entrar", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onNextMessage) {
+                Text("Otro mensaje", color = StarGold, fontSize = 12.sp)
+            }
+        }
+    )
 }
 
 @Composable
@@ -1725,6 +1898,7 @@ private fun ProfileDialog(
     playlistsCount: Int,
     totalChannels: Int,
     favoritesCount: Int,
+    onOpenNotice: () -> Unit,
     onOpenPlaylist: () -> Unit,
     onLogout: () -> Unit,
     onDismiss: () -> Unit
@@ -1763,6 +1937,18 @@ private fun ProfileDialog(
                     color = TextSecondary,
                     fontSize = 12.sp
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = onOpenNotice,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text(
+                        text = "★ Ver aviso gratis y mensaje de Dios",
+                        color = StarGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         },
         confirmButton = {
