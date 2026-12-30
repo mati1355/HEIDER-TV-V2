@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -93,11 +94,25 @@ private data class PresetPlaylist(
     val url: String
 )
 
+private val DEFAULT_PLAYLIST_URLS = listOf(
+    "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8",
+    "https://iptv-org.github.io/iptv/countries/co.m3u",
+    "https://raw.githubusercontent.com/BuddyChewChew/pluto/refs/heads/main/pluto_mx.m3u",
+    "https://iptv-org.github.io/iptv/categories/movies.m3u",
+    "https://iptv-org.github.io/iptv/categories/series.m3u"
+)
+
 private val PRESET_PLAYLISTS = listOf(
-    PresetPlaylist("Español", "https://iptv-org.github.io/iptv/languages/spa.m3u"),
+    PresetPlaylist("Todos los países", "https://iptv-org.github.io/iptv/index.country.m3u"),
+    PresetPlaylist("Free-TV Mundial", "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"),
+    PresetPlaylist("Pluto Español", "https://raw.githubusercontent.com/BuddyChewChew/pluto/refs/heads/main/pluto_mx.m3u"),
+    PresetPlaylist("Pluto Mundial", "https://raw.githubusercontent.com/BuddyChewChew/pluto/refs/heads/main/pluto_all.m3u"),
     PresetPlaylist("Películas", "https://iptv-org.github.io/iptv/categories/movies.m3u"),
     PresetPlaylist("Series/Novelas", "https://iptv-org.github.io/iptv/categories/series.m3u"),
-    PresetPlaylist("Clásicos", "https://iptv-org.github.io/iptv/categories/classic.m3u")
+    PresetPlaylist("Español (Todo)", "https://iptv-org.github.io/iptv/languages/spa.m3u"),
+    PresetPlaylist("Colombia", "https://iptv-org.github.io/iptv/countries/co.m3u"),
+    PresetPlaylist("Fútbol/Deportes", "https://iptv-org.github.io/iptv/categories/sports.m3u"),
+    PresetPlaylist("Cristiano/Jesús", "https://iptv-org.github.io/iptv/categories/religious.m3u")
 )
 
 private val BackgroundDark = Color(0xFF060E1A)
@@ -114,9 +129,9 @@ private val TextSecondary = Color(0xFF94A3B8)
 private val ErrorRed = Color(0xFFF87171)
 
 private val MOVIE_KEYWORDS = listOf("movie", "pelicula", "película", "cine", "film", "cinema")
-private val SERIES_KEYWORDS = listOf("series", "serie", "novela", "telenovela", "drama")
+private val SERIES_KEYWORDS = listOf("series", "serie", "novela", "telenovela", "drama", "sitcom")
 private val KIDS_KEYWORDS = listOf(
-    "kids", "infantil", "niño", "nino", "cartoon", "junior", "nickelodeon", "disney"
+    "kids", "infantil", "niño", "nino", "cartoon", "junior", "nickelodeon", "disney", "nick"
 )
 private val ANIME_KEYWORDS = listOf(
     "anime", "animation", "animación", "animacion", "manga", "otaku"
@@ -373,7 +388,27 @@ private fun MainThreeColumnScreen(
     var showPlaylistDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
+    var isAutoLoadingDefaults by remember { mutableStateOf(false) }
     var currentClock by remember { mutableStateOf(formatCurrentTime()) }
+
+    LaunchedEffect(Unit) {
+        isAutoLoadingDefaults = true
+        val result = repository.ensureDefaultPlaylistsLoaded(DEFAULT_PLAYLIST_URLS)
+        isAutoLoadingDefaults = false
+        result?.onSuccess { summary ->
+            Toast.makeText(
+                context,
+                "Canales gratis cargados: ${summary.totalCount}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }?.onFailure { err ->
+            Toast.makeText(
+                context,
+                err.message ?: "No se pudieron cargar las listas iniciales",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -581,8 +616,8 @@ private fun MainThreeColumnScreen(
 
             TopIconButton(
                 icon = TopIconType.REFRESH,
-                isActive = isRefreshing,
-                enabled = !isRefreshing && savedPlaylistUrls.isNotEmpty(),
+                isActive = isRefreshing || isAutoLoadingDefaults,
+                enabled = !isRefreshing && !isAutoLoadingDefaults && savedPlaylistUrls.isNotEmpty(),
                 onClick = {
                     scope.launch {
                         isRefreshing = true
@@ -781,9 +816,33 @@ private fun MainThreeColumnScreen(
                     )
                 }
 
-                if (isExploreDirectory) {
+                if (isAutoLoadingDefaults && allChannels.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = AccentCyan,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Cargando canales gratis de todo el mundo, películas y series...",
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                } else if (isExploreDirectory) {
                     if (rawCategoryItems.isEmpty()) {
-                        EmptyListNotice("Carga una lista M3U desde el botón superior para explorar categorías.")
+                        EmptyListNotice("Carga una lista M3U desde el botón superior para explorar países y categorías.")
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
@@ -801,7 +860,7 @@ private fun MainThreeColumnScreen(
                 } else if (filteredChannels.isEmpty()) {
                     val emptyMessage = when {
                         allChannels.isEmpty() ->
-                            "Sin canales todavía.\nToca \"Lista M3U\" arriba para cargar tus listas."
+                            "Sin canales todavía.\nToca \"Lista M3U\" arriba para cargar tus listas gratis."
                         viewMode is ViewMode.Favorites ->
                             "Aún no tienes favoritos.\nToca ☆ en un canal para guardarlo."
                         viewMode is ViewMode.Section &&
@@ -887,7 +946,8 @@ private fun EmptyListNotice(message: String) {
         Text(
             text = message,
             color = TextSecondary,
-            fontSize = 11.sp
+            fontSize = 11.sp,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1397,6 +1457,9 @@ private fun formatCurrentTime(): String {
 
 private fun formatUrlLabel(url: String): String {
     val clean = url.trim().trimEnd('/')
+    PRESET_PLAYLISTS.firstOrNull { it.url.equals(clean, ignoreCase = true) }?.let {
+        return it.label
+    }
     val lastPart = clean.substringAfterLast('/').substringBefore('?')
     return lastPart.ifBlank { clean }
 }
@@ -1440,7 +1503,7 @@ private fun PlaylistDialog(
         containerColor = SurfaceDark,
         title = {
             Text(
-                text = "Listas M3U (varias a la vez)",
+                text = "Listas M3U gratis",
                 color = TextPrimary,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
@@ -1452,36 +1515,27 @@ private fun PlaylistDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Carga rápido una o varias listas (se mezclan sin borrarse):",
+                    text = "Toca cualquier botón para sumar países, películas o series gratis:",
                     color = TextSecondary,
                     fontSize = 11.sp
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PRESET_PLAYLISTS.take(2).forEach { preset ->
-                        PresetChipButton(
-                            label = preset.label,
-                            enabled = !isLoading,
-                            onClick = { addUrl(preset.url, clearInput = false) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PRESET_PLAYLISTS.drop(2).forEach { preset ->
-                        PresetChipButton(
-                            label = preset.label,
-                            enabled = !isLoading,
-                            onClick = { addUrl(preset.url, clearInput = false) },
-                            modifier = Modifier.weight(1f)
-                        )
+                PRESET_PLAYLISTS.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        pair.forEach { preset ->
+                            PresetChipButton(
+                                label = preset.label,
+                                enabled = !isLoading,
+                                onClick = { addUrl(preset.url, clearInput = false) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
 
@@ -1499,7 +1553,7 @@ private fun PlaylistDialog(
 
                 if (savedUrls.isNotEmpty()) {
                     Text(
-                        text = "Listas guardadas (${savedUrls.size}):",
+                        text = "Listas activas (${savedUrls.size}):",
                         color = TextPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
