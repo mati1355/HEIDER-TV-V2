@@ -9,13 +9,31 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ChannelDao {
 
-    @Query("SELECT * FROM channels ORDER BY category ASC, name ASC")
+    @Query(
+        "SELECT * FROM channels ORDER BY " +
+            "CASE " +
+            "WHEN name LIKE '%360p%' OR name LIKE '%480p%' OR name LIKE '%540p%' OR name LIKE '%576p%' THEN 0 " +
+            "WHEN name LIKE '%720p%' THEN 1 " +
+            "WHEN name LIKE '%1080p%' THEN 3 " +
+            "ELSE 2 " +
+            "END ASC, " +
+            "name ASC"
+    )
     fun observeAllChannels(): Flow<List<ChannelEntity>>
 
     @Query("SELECT DISTINCT category FROM channels ORDER BY category ASC")
     fun observeCategories(): Flow<List<String>>
 
-    @Query("SELECT * FROM channels WHERE category = :category ORDER BY name ASC")
+    @Query(
+        "SELECT * FROM channels WHERE category = :category ORDER BY " +
+            "CASE " +
+            "WHEN name LIKE '%360p%' OR name LIKE '%480p%' OR name LIKE '%540p%' OR name LIKE '%576p%' THEN 0 " +
+            "WHEN name LIKE '%720p%' THEN 1 " +
+            "WHEN name LIKE '%1080p%' THEN 3 " +
+            "ELSE 2 " +
+            "END ASC, " +
+            "name ASC"
+    )
     fun observeChannelsByCategory(category: String): Flow<List<ChannelEntity>>
 
     @Query("SELECT * FROM channels WHERE isFavorite = 1 ORDER BY name ASC")
