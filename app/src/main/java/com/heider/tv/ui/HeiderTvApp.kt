@@ -88,6 +88,18 @@ import kotlin.math.sin
 private const val FIXED_USERNAME = "Heidertv"
 private const val FIXED_PASSWORD = "Heidertv2027"
 
+private data class PresetPlaylist(
+    val label: String,
+    val url: String
+)
+
+private val PRESET_PLAYLISTS = listOf(
+    PresetPlaylist("Español", "https://iptv-org.github.io/iptv/languages/spa.m3u"),
+    PresetPlaylist("Películas", "https://iptv-org.github.io/iptv/categories/movies.m3u"),
+    PresetPlaylist("Series/Novelas", "https://iptv-org.github.io/iptv/categories/series.m3u"),
+    PresetPlaylist("Clásicos", "https://iptv-org.github.io/iptv/categories/classic.m3u")
+)
+
 private val BackgroundDark = Color(0xFF060E1A)
 private val SurfaceDark = Color(0xFF0D1B2E)
 private val CardDark = Color(0xFF13263E)
@@ -159,24 +171,46 @@ fun HeiderTvTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun HeiderTvApp(repository: TvRepository) {
-    val savedPlaylistUrl by repository.playlistUrl.collectAsState(initial = "")
-    var isAccessGranted by rememberSaveable { mutableStateOf(false) }
+    val isLoggedIn by repository.isLoggedIn.collectAsState(initial = null)
+    val savedPlaylistUrls by repository.playlistUrls.collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
 
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = BackgroundDark
     ) {
-        if (!isAccessGranted) {
-            AuthScreen(
-                onLoginSuccess = { isAccessGranted = true }
-            )
-        } else {
-            MainThreeColumnScreen(
-                username = FIXED_USERNAME,
-                savedPlaylistUrl = savedPlaylistUrl,
-                repository = repository,
-                onLogout = { isAccessGranted = false }
-            )
+        when (isLoggedIn) {
+            null -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = AccentCyan)
+                }
+            }
+
+            false -> {
+                AuthScreen(
+                    onLoginSuccess = {
+                        scope.launch {
+                            repository.setFixedLoggedIn(FIXED_USERNAME)
+                        }
+                    }
+                )
+            }
+
+            true -> {
+                MainThreeColumnScreen(
+                    username = FIXED_USERNAME,
+                    savedPlaylistUrls = savedPlaylistUrls,
+                    repository = repository,
+                    onLogout = {
+                        scope.launch {
+                            repository.logoutFixed()
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -319,7 +353,7 @@ private fun AuthScreen(
 @Composable
 private fun MainThreeColumnScreen(
     username: String,
-    savedPlaylistUrl: String,
+    savedPlaylistUrls: List<String>,
     repository: TvRepository,
     onLogout: () -> Unit
 ) {
@@ -444,7 +478,7 @@ private fun MainThreeColumnScreen(
             .fillMaxSize()
             .background(BackgroundDark)
     ) {
-        // Barra superior estilo Xuper adaptada a HEIDER TV
+        // Barra superior
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -469,7 +503,6 @@ private fun MainThreeColumnScreen(
                 maxLines = 1
             )
 
-            // Botón principal de lista M3U
             TopPillButton(
                 label = "Lista M3U",
                 onClick = { showPlaylistDialog = true }
@@ -549,22 +582,23 @@ private fun MainThreeColumnScreen(
             TopIconButton(
                 icon = TopIconType.REFRESH,
                 isActive = isRefreshing,
-                enabled = !isRefreshing && savedPlaylistUrl.isNotBlank(),
+                enabled = !isRefreshing && savedPlaylistUrls.isNotEmpty(),
                 onClick = {
                     scope.launch {
                         isRefreshing = true
-                        val res = repository.refreshPlaylist(savedPlaylistUrl)
+                        val res = repository.refreshAllPlaylists()
                         isRefreshing = false
-                        res.onSuccess { count ->
-                            Toast.makeText(
-                                context,
-                                "Lista actualizada: $count canales",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                        res.onSuccess { summary ->
+                            val msg = if (summary.failedUrls.isEmpty()) {
+                                "Listas actualizadas: ${summary.totalCount} canales"
+                            } else {
+                                "Actualizado (${summary.totalCount} canales). Fallaron ${summary.failedUrls.size} lista(s)."
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }.onFailure { err ->
                             Toast.makeText(
                                 context,
-                                err.message ?: "Error al recargar la lista",
+                                err.message ?: "Error al recargar las listas",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -607,7 +641,6 @@ private fun MainThreeColumnScreen(
                 .fillMaxWidth()
                 .weight(1f)
         ) {
-            // Columna 1: Secciones principales
             LazyColumn(
                 modifier = Modifier
                     .weight(0.18f)
@@ -640,7 +673,6 @@ private fun MainThreeColumnScreen(
                     .background(BorderSubtle)
             )
 
-            // Columna 2: Reproductor grande en el centro
             Column(
                 modifier = Modifier
                     .weight(0.54f)
@@ -711,7 +743,6 @@ private fun MainThreeColumnScreen(
                     .background(BorderSubtle)
             )
 
-            // Columna 3: Lista de canales (o categorías al pulsar EXPLORAR)
             Column(
                 modifier = Modifier
                     .weight(0.28f)
@@ -770,14 +801,14 @@ private fun MainThreeColumnScreen(
                 } else if (filteredChannels.isEmpty()) {
                     val emptyMessage = when {
                         allChannels.isEmpty() ->
-                            "Sin canales todavía.\nToca \"Lista M3U\" arriba para cargar tu lista."
+                            "Sin canales todavía.\nToca \"Lista M3U\" arriba para cargar tus listas."
                         viewMode is ViewMode.Favorites ->
                             "Aún no tienes favoritos.\nToca ☆ en un canal para guardarlo."
                         viewMode is ViewMode.Section &&
                             (viewMode as ViewMode.Section).section == SidebarSection.DESTACADOS ->
                             "Marca canales con ☆ para verlos aquí en Destacados."
                         else ->
-                            "No hay canales para esta sección en tu lista actual."
+                            "No hay canales para esta sección en tus listas actuales."
                     }
                     EmptyListNotice(emptyMessage)
                 } else {
@@ -811,26 +842,17 @@ private fun MainThreeColumnScreen(
 
     if (showPlaylistDialog) {
         PlaylistDialog(
-            initialUrl = savedPlaylistUrl,
+            savedUrls = savedPlaylistUrls,
             repository = repository,
             onDismiss = { showPlaylistDialog = false },
-            onLoaded = { count ->
-                showPlaylistDialog = false
-                Toast.makeText(
-                    context,
-                    "Se cargaron $count canales.",
-                    Toast.LENGTH_SHORT
-                ).show()
+            onMessage = { message ->
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             },
             onCleared = {
                 activeChannelKey = null
                 isFullscreen = false
                 showPlaylistDialog = false
-                Toast.makeText(
-                    context,
-                    "Lista local borrada.",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(context, "Listas locales borradas.", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -838,6 +860,7 @@ private fun MainThreeColumnScreen(
     if (showProfileDialog) {
         ProfileDialog(
             username = username,
+            playlistsCount = savedPlaylistUrls.size,
             totalChannels = allChannels.size,
             favoritesCount = favorites.size,
             onOpenPlaylist = {
@@ -1372,55 +1395,191 @@ private fun formatCurrentTime(): String {
     return SimpleDateFormat("hh:mm a", Locale.US).format(Date())
 }
 
+private fun formatUrlLabel(url: String): String {
+    val clean = url.trim().trimEnd('/')
+    val lastPart = clean.substringAfterLast('/').substringBefore('?')
+    return lastPart.ifBlank { clean }
+}
+
 @Composable
 private fun PlaylistDialog(
-    initialUrl: String,
+    savedUrls: List<String>,
     repository: TvRepository,
     onDismiss: () -> Unit,
-    onLoaded: (Int) -> Unit,
+    onMessage: (String) -> Unit,
     onCleared: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var urlInput by remember(initialUrl) { mutableStateOf(initialUrl) }
+    var urlInput by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+    var isErrorStatus by remember { mutableStateOf(false) }
+
+    fun addUrl(targetUrl: String, clearInput: Boolean) {
+        scope.launch {
+            isLoading = true
+            statusText = "Descargando ${formatUrlLabel(targetUrl)}..."
+            isErrorStatus = false
+            val result = repository.addPlaylist(targetUrl)
+            isLoading = false
+            result.onSuccess { summary ->
+                if (clearInput) urlInput = ""
+                val msg = "Agregada: ${summary.loadedCount} canales (Total: ${summary.totalCount})"
+                statusText = msg
+                isErrorStatus = false
+                onMessage(msg)
+            }.onFailure { err ->
+                statusText = err.message ?: "No se pudo descargar la lista."
+                isErrorStatus = true
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isLoading) onDismiss() },
         containerColor = SurfaceDark,
         title = {
             Text(
-                text = "Cargar lista M3U",
+                text = "Listas M3U (varias a la vez)",
                 color = TextPrimary,
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 fontWeight = FontWeight.Bold
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = "Pega la dirección http:// o https:// de tu lista M3U o M3U8.",
+                    text = "Carga rápido una o varias listas (se mezclan sin borrarse):",
                     color = TextSecondary,
-                    fontSize = 12.sp
+                    fontSize = 11.sp
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PRESET_PLAYLISTS.take(2).forEach { preset ->
+                        PresetChipButton(
+                            label = preset.label,
+                            enabled = !isLoading,
+                            onClick = { addUrl(preset.url, clearInput = false) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PRESET_PLAYLISTS.drop(2).forEach { preset ->
+                        PresetChipButton(
+                            label = preset.label,
+                            enabled = !isLoading,
+                            onClick = { addUrl(preset.url, clearInput = false) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = urlInput,
                     onValueChange = {
                         urlInput = it
-                        errorText = null
+                        statusText = null
                     },
-                    label = { Text("URL de la lista") },
+                    label = { Text("O pega otra URL http:// o https://") },
                     singleLine = true,
                     enabled = !isLoading,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (errorText != null) {
+
+                if (savedUrls.isNotEmpty()) {
                     Text(
-                        text = errorText.orEmpty(),
-                        color = ErrorRed,
-                        fontSize = 12.sp
+                        text = "Listas guardadas (${savedUrls.size}):",
+                        color = TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    savedUrls.forEach { savedUrl ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CardDark)
+                                .border(1.dp, BorderSubtle, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = formatUrlLabel(savedUrl),
+                                color = AccentCyan,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "✕",
+                                color = ErrorRed,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !isLoading) {
+                                        scope.launch {
+                                            repository.removePlaylistUrl(savedUrl)
+                                            statusText = "Quitada. Toca Recargar todas para limpiar."
+                                            isErrorStatus = false
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        enabled = !isLoading,
+                        onClick = {
+                            scope.launch {
+                                isLoading = true
+                                statusText = "Actualizando todas las listas..."
+                                isErrorStatus = false
+                                val res = repository.refreshAllPlaylists()
+                                isLoading = false
+                                res.onSuccess { summary ->
+                                    val msg = if (summary.failedUrls.isEmpty()) {
+                                        "Todo actualizado: ${summary.totalCount} canales."
+                                    } else {
+                                        "Actualizado (${summary.totalCount}). Fallaron ${summary.failedUrls.size}."
+                                    }
+                                    statusText = msg
+                                    isErrorStatus = summary.failedUrls.isNotEmpty()
+                                    onMessage(msg)
+                                }.onFailure { err ->
+                                    statusText = err.message ?: "No se pudieron actualizar las listas."
+                                    isErrorStatus = true
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Recargar todas", color = AccentCyan, fontSize = 12.sp)
+                    }
+                }
+
+                if (statusText != null) {
+                    Text(
+                        text = statusText.orEmpty(),
+                        color = if (isErrorStatus) ErrorRed else AccentCyan,
+                        fontSize = 11.sp
                     )
                 }
+
                 if (isLoading) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1429,12 +1588,12 @@ private fun PlaylistDialog(
                         CircularProgressIndicator(
                             color = AccentCyan,
                             strokeWidth = 2.dp,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "Descargando canales...",
+                            text = "Procesando canales...",
                             color = TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
@@ -1443,29 +1602,17 @@ private fun PlaylistDialog(
         confirmButton = {
             Button(
                 enabled = !isLoading,
-                onClick = {
-                    scope.launch {
-                        isLoading = true
-                        errorText = null
-                        val result = repository.refreshPlaylist(urlInput)
-                        isLoading = false
-                        result.onSuccess { count ->
-                            onLoaded(count)
-                        }.onFailure { err ->
-                            errorText = err.message ?: "No se pudo descargar la lista."
-                        }
-                    }
-                },
+                onClick = { addUrl(urlInput, clearInput = true) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = AccentCyan,
                     contentColor = BackgroundDark
                 )
             ) {
-                Text("Cargar", fontWeight = FontWeight.Bold)
+                Text("Agregar", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 OutlinedButton(
                     enabled = !isLoading,
                     onClick = {
@@ -1477,13 +1624,13 @@ private fun PlaylistDialog(
                         }
                     }
                 ) {
-                    Text("Borrar", color = ErrorRed)
+                    Text("Borrar todo", color = ErrorRed, fontSize = 11.sp)
                 }
                 TextButton(
                     enabled = !isLoading,
                     onClick = onDismiss
                 ) {
-                    Text("Cerrar", color = TextSecondary)
+                    Text("Cerrar", color = TextSecondary, fontSize = 12.sp)
                 }
             }
         }
@@ -1491,8 +1638,37 @@ private fun PlaylistDialog(
 }
 
 @Composable
+private fun PresetChipButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(CardDark)
+            .border(1.dp, AccentCyanDark, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .focusable(enabled = enabled)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "+ $label",
+            color = if (enabled) AccentCyan else TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun ProfileDialog(
     username: String,
+    playlistsCount: Int,
     totalChannels: Int,
     favoritesCount: Int,
     onOpenPlaylist: () -> Unit,
@@ -1517,6 +1693,11 @@ private fun ProfileDialog(
                     color = AccentCyan,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Listas guardadas: $playlistsCount",
+                    color = TextSecondary,
+                    fontSize = 12.sp
                 )
                 Text(
                     text = "Canales cargados: $totalChannels",
