@@ -62,8 +62,9 @@ class SessionPreferences(private val context: Context) {
         list.firstOrNull().orEmpty()
     }
 
-    val playbackPositions:     val playbackPositions: Flow> = context.heiderDataStore.data.map { prefs ->
-
+    val playbackPositions: Flow> = context.heiderDataStore.data.map { prefs ->
+        parsePositions(prefs[KEY_PLAYBACK_POSITIONS].orEmpty())
+    }
 
     val customVodItems: Flow<List<CustomVodRecord>> = context.heiderDataStore.data.map { prefs ->
         parseCustomVod(prefs[KEY_CUSTOM_VOD_ITEMS].orEmpty())
@@ -108,9 +109,8 @@ class SessionPreferences(private val context: Context) {
             }
             val trimmedEntries = map.entries.toList().takeLast(80)
             prefs[KEY_PLAYBACK_POSITIONS] = trimmedEntries.joinToString("\n") {
-                "${it.key}\vert{}\vert{}${it.value}"
-                        "${it.key}||${it.value}"
-
+                "${it.key}||${it.value}"
+            }
         }
     }
 
