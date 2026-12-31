@@ -98,7 +98,7 @@ class TvRepository(
     val playlistUrls: Flow<List<String>> = sessionPreferences.playlistUrls
     val activeServerSlot: Flow<Int> = sessionPreferences.activeServerSlot
     val lastWatchedKey: Flow<String> = sessionPreferences.lastWatchedKey
-    val playbackPositions: Flow> = sessionPreferences.playbackPositions
+    val playbackPositions:    val playbackPositions: Flow> = sessionPreferences.playbackPositions
     val customVodItems: Flow<List<CustomVodRecord>> = sessionPreferences.customVodItems
 
     fun channelsByCategory(category: String): Flow<List<ChannelEntity>> =
