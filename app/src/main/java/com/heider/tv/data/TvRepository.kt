@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class PlaylistLoadResult(
     val loadedCount: Int,
@@ -98,9 +100,23 @@ class TvRepository(
     val playlistUrls: Flow<List<String>> = sessionPreferences.playlistUrls
     val activeServerSlot: Flow<Int> = sessionPreferences.activeServerSlot
     val lastWatchedKey: Flow<String> = sessionPreferences.lastWatchedKey
-    val playbackPositions:     val playbackPositions: Flow> = sessionPreferences.playbackPositions
-
+    val playbackPositions: Flow> = sessionPreferences.playbackPositions
     val customVodItems: Flow<List<CustomVodRecord>> = sessionPreferences.customVodItems
+
+    private val codesIndexUrl =
+        "https://raw.githubusercontent.com/mati1355/HEIDER-TV-V2/main/codigos.txt"
+
+    private val localNumericCodes = mapOf(
+        "101" to "https://iptv-org.github.io/iptv/countries/co.m3u",
+        "102" to "https://www.m3u.cl/lista/CO.m3u",
+        "103" to "https://iptv-org.github.io/iptv/languages/spa.m3u",
+        "104" to "https://www.tdtchannels.com/lists/tv.m3u8",
+        "105" to "https://iptv-org.github.io/iptv/categories/movies.m3u",
+        "106" to "https://iptv-org.github.io/iptv/categories/series.m3u",
+        "107" to "https://iptv-org.github.io/iptv/categories/religious.m3u",
+        "108" to "https://iptv-org.github.io/iptv/categories/kids.m3u",
+        "109" to "https://iptv-org.github.io/iptv/categories/sports.m3u"
+    )
 
     fun channelsByCategory(category: String): Flow<List<ChannelEntity>> =
         channelDao.observeChannelsByCategory(category)
@@ -218,12 +234,10 @@ class TvRepository(
 
     suspend fun addCustomPlaylist(url: String): Result<PlaylistLoadResult> = withContext(Dispatchers.IO) {
         try {
-            val cleanUrl = url.trim()
-            if (cleanUrl.isBlank()) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("Pega una URL http:// o https:// válida.")
+            val cleanUrl = resolvePlaylistInput(url)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Código no válido o URL incorrecta. Usa un número (ej: 101) o https://")
                 )
-            }
 
             val incoming = M3uParser.downloadAndParse(cleanUrl)
             if (incoming.isEmpty()) {
@@ -291,6 +305,51 @@ class TvRepository(
             category = channel.category,
             timestamp = System.currentTimeMillis()
         )
+    }
+
+    private fun resolvePlaylistInput(rawInput: String): String? {
+        val clean = rawInput.trim()
+        if (clean.isBlank()) return null
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true)
+        ) {
+            return clean
+        }
+        if (clean.all { it.isDigit() }) {
+            return fetchOnlineCodeUrl(clean) ?: localNumericCodes[clean]
+        }
+        return null
+    }
+
+    private fun fetchOnlineCodeUrl(code: String): String? {
+        return try {
+            val conn = (URL(codesIndexUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6_000
+                readTimeout = 6_000
+                requestMethod = "GET"
+            }
+            if (conn.responseCode != 200) {
+                conn.disconnect()
+                return null
+            }
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            for (line in text.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isBlank() || trimmed.startsWith("#")) continue
+                val idx = trimmed.indexOf('=')
+                if (idx > 0) {
+                    val key = trimmed.substring(0, idx).trim()
+                    val value = trimmed.substring(idx + 1).trim()
+                    if (key == code && value.startsWith("http", ignoreCase = true)) {
+                        return value
+                    }
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun mergePreservingState(
