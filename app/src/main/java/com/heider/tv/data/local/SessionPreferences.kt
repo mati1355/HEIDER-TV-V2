@@ -109,7 +109,8 @@ class SessionPreferences(private val context: Context) {
             val trimmedEntries = map.entries.toList().takeLast(80)
             prefs[KEY_PLAYBACK_POSITIONS] = trimmedEntries.joinToString("\n") {
                 "${it.key}\vert{}\vert{}${it.value}"
-            }
+                        "${it.key}||${it.value}"
+
         }
     }
 
